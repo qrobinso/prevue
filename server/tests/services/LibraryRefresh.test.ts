@@ -73,6 +73,29 @@ describe('LibraryRefresh', () => {
     expect(db.prepare('SELECT COUNT(*) AS n FROM profile_channels').get()).toEqual({ n: 1 });
   });
 
+  it('applies a changed schedule alignment to custom channels when regenerating', async () => {
+    queries.setSetting(db, 'schedule_alignment', '15min');
+    const items = movies(10).map(m => ({ ...m, RunTimeTicks: 6.6e10 })); // 110 min: leaves a gap on a 15-min grid
+    const [preset] = await start(items, ['auto-genres']);
+    const custom = queries.createChannel(db, {
+      name: 'Mine', type: 'custom', item_ids: items.map(m => m.Id), ai_prompt: 'my prompt',
+    });
+    await services.scheduleEngine.generateAllSchedules();
+    // Filler between upcoming programs; what is left at the end of a block is normal
+    const gaps = (id: number) => queries.getUnfinishedBlocks(db, id, NOW.toISOString()).flatMap(b =>
+      b.programs.filter(p => p.type === 'interstitial' && p.start_time > NOW.toISOString() && p.end_time < b.block_end)
+    ).length;
+    const playing = onAir(custom.id);
+    expect(gaps(custom.id)).toBeGreaterThan(0);
+
+    queries.setSetting(db, 'schedule_alignment', 'seamless');
+    await start(items, ['auto-genres']);
+
+    expect(gaps(preset.id)).toBe(0);
+    expect(gaps(custom.id)).toBe(0);
+    expect(onAir(custom.id)).toEqual(playing);
+  });
+
   it('does not bring back a deleted channel', async () => {
     const [action] = await start([...movies(10), ...movies(10, 'old', 'Comedy')], ['auto-genres']);
     queries.deleteChannel(db, action.id);

@@ -145,6 +145,10 @@ export class ChannelManager {
       return queries.updateChannel(this.db, match.id, { item_ids, filter, preset_id, type: 'preset' })!;
     });
     for (const channel of existing) queries.deleteChannel(this.db, channel.id);
+    // Custom channels keep their contents, but their upcoming schedule must pick up changed settings too
+    for (const channel of before.filter(c => c.type === 'custom')) {
+      this.scheduleEngine.trimUpcoming(channel, now, p => channel.item_ids.includes(p.media_item_id));
+    }
 
     if (created.length > 0) {
       const finalOrder = created.map(c => c.id);
