@@ -55,6 +55,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
   const [gemsRefreshing, setGemsRefreshing] = useState(false);
   const [gemsCount, setGemsCount] = useState(0);
   const [autoTuneOn, setAutoTuneOn] = usePref('auto_tune', false);
+  const usingClaude = aiConfig?.provider === 'claude';
   const { canInstall, isInstalled, isIOS, prompt } = usePWAInstall();
 
   // Sub-modal Escape handling is now provided by useNavLayer via the SubModal wrapper
@@ -143,6 +144,21 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
       setAiConfig(result);
       setAiKeyInput('');
       if (result.hasUserKey) setAiConfigExpanded(false);
+    } catch (err) {
+      setAiError((err as Error).message);
+    } finally {
+      setAiConfigSaving(false);
+    }
+  };
+
+  const handleAIProviderChange = async (provider: AIConfig['provider']) => {
+    setAiConfigSaving(true);
+    setAiError('');
+    try {
+      const result = await updateAIConfig({ provider });
+      setAiConfig(result);
+      setAiModelInput(result.model);
+      setAiKeyInput('');
     } catch (err) {
       setAiError((err as Error).message);
     } finally {
@@ -286,7 +302,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
             className="settings-ai-config-header"
             onClick={() => setAiConfigExpanded(!aiConfigExpanded)}
           >
-            <span className="settings-ai-config-title">Openrouter</span>
+            <span className="settings-ai-config-title">{usingClaude ? 'Claude Code' : 'OpenRouter'}</span>
             <div className="settings-ai-config-status">
               {aiConfig?.hasKey ? (
                 <span className="settings-badge settings-badge-ai-active">CONNECTED</span>
@@ -301,13 +317,34 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
 
           {aiConfigExpanded && (
             <div className="settings-ai-config-body">
-              {aiConfig?.hasEnvKey && !aiConfig?.hasUserKey && (
+              <div className="settings-field">
+                <label htmlFor="ai-provider">Provider</label>
+                <select
+                  id="ai-provider"
+                  value={aiConfig?.provider ?? 'openrouter'}
+                  onChange={e => handleAIProviderChange(e.target.value as AIConfig['provider'])}
+                  disabled={aiConfigSaving}
+                >
+                  <option value="openrouter">OpenRouter (API key)</option>
+                  <option value="claude">Claude Code (subscription)</option>
+                </select>
+              </div>
+
+              {usingClaude && (
+                <p className="settings-field-hint">
+                  {aiConfig?.hasKey
+                    ? 'Uses the Claude Code sign-in on the computer running Prevue. AI features count toward that plan\'s usage limits.'
+                    : 'Not signed in. On the computer running Prevue, install Claude Code, run "claude auth login", then reopen Settings.'}
+                </p>
+              )}
+
+              {!usingClaude && aiConfig?.hasEnvKey && !aiConfig?.hasUserKey && (
                 <p className="settings-field-hint">
                   Using API key from server environment. You can override it below.
                 </p>
               )}
 
-              <div className="settings-field">
+              {!usingClaude && <div className="settings-field">
                 <label>API Key</label>
                 {aiConfig?.hasUserKey ? (
                   <div className="settings-ai-key-configured">
@@ -332,7 +369,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
                 <span className="settings-field-hint">
                   Get your API key from openrouter.ai
                 </span>
-              </div>
+              </div>}
 
               <div className="settings-field">
                 <label>Model</label>
@@ -343,7 +380,9 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
                   placeholder={aiConfig?.defaultModel || 'google/gemini-3-flash-preview'}
                 />
                 <span className="settings-field-hint">
-                  OpenRouter model ID (e.g. google/gemini-3-flash-preview, anthropic/claude-sonnet-4)
+                  {usingClaude
+                    ? 'Claude model (opus, sonnet, haiku, or a full model ID)'
+                    : 'OpenRouter model ID (e.g. google/gemini-3-flash-preview, anthropic/claude-sonnet-4)'}
                 </span>
               </div>
 
@@ -366,7 +405,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
         <p className="settings-field-hint">
           AI-powered detection of famous movie moments. Shows a badge and filter
           when an iconic scene is playing on any channel.
-          {!aiConfig?.hasKey && ' Configure an API key above to enable.'}
+          {!aiConfig?.hasKey && ' Set up AI above to enable.'}
         </p>
         <div className="settings-toggle-row">
           <label className="settings-toggle">
@@ -404,7 +443,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
         <p className="settings-field-hint">
           AI-generated trivia and behind-the-scenes facts about what you're watching,
           shown in the channel ticker marquee.
-          {!aiConfig?.hasKey && ' Configure an API key above to enable.'}
+          {!aiConfig?.hasKey && ' Set up AI above to enable.'}
         </p>
         <div className="settings-toggle-row">
           <label className="settings-toggle">
@@ -427,7 +466,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
         <p className="settings-field-hint">
           AI-generated plot catch-up when you tune into a movie already in progress.
           Summarizes what&apos;s happened so far without spoiling the rest.
-          {!aiConfig?.hasKey && ' Configure an API key above to enable.'}
+          {!aiConfig?.hasKey && ' Set up AI above to enable.'}
         </p>
         <div className="settings-toggle-row">
           <label className="settings-toggle">
@@ -450,7 +489,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
         <p className="settings-field-hint">
           AI analyzes your watch history and library to surface underwatched items
           you&apos;d love. Shows a gold badge in the guide and recommendations in the ticker.
-          {!aiConfig?.hasKey && ' Configure an API key above to enable.'}
+          {!aiConfig?.hasKey && ' Set up AI above to enable.'}
         </p>
         <div className="settings-toggle-row">
           <label className="settings-toggle">

@@ -53,9 +53,22 @@ Supports local LAN URLs, remote URLs, and manual or discovered server entry.
 
 Plex uses OAuth-style PIN authentication. Your Plex password is never entered into Prevue.
 
+## Using Your Claude Subscription
+
+AI features can run on your own Claude plan instead of an OpenRouter key. Prevue runs the [Claude Code](https://code.claude.com/docs/en/setup) command on the server; it never sees your Claude login.
+
+1. On the computer running Prevue, as the same user, install Claude Code and run `claude auth login`.
+2. In Prevue, go to **Settings → General → AI** and set **Provider** to **Claude Code**.
+
+- AI features count toward your plan's usage limits. Creating a channel sends your whole library list, so it is the largest request.
+- The default model is `opus`; `sonnet`, `haiku` or a full model ID also work.
+- `ANTHROPIC_*` variables are ignored, so an API key is never billed by accident.
+- The Docker image does not include Claude Code, so this works only when Prevue runs directly on a computer.
+- This is for your own use with your own plan. Anthropic does not allow apps to run other people's requests through a personal plan; see its [terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance).
+
 ## AI Disclaimer
 
-Prevue's AI features are optional and disabled by default. If you enable them by providing an OpenRouter API key, Prevue sends metadata to the AI service you select via [OpenRouter](https://openrouter.ai). This may include:
+Prevue's AI features are optional and disabled by default. If you enable them, Prevue sends metadata to the AI service you select via [OpenRouter](https://openrouter.ai), or to Anthropic if you choose Claude Code. This may include:
 
 - Movie titles, production years, genres, and runtimes (channel creation, iconic scenes, program facts, catch-up summaries)
 - TV series names, season counts, episode counts, genres, and years (channel creation, program facts)
@@ -64,4 +77,4 @@ No file paths, file names, server URLs, credentials, or personally identifiable 
 
 You can review the exact prompt and data format in [`server/src/services/AIService.ts`](../server/src/services/AIService.ts).
 
-By using this feature, you acknowledge that library metadata is transmitted to a third-party AI provider subject to their own privacy policies. If you prefer not to share this data, simply don't configure an OpenRouter API key. Everything else works without it.
+By using this feature, you acknowledge that library metadata is transmitted to a third-party AI provider subject to their own privacy policies. If you prefer not to share this data, simply don't set up an AI provider. Everything else works without it.

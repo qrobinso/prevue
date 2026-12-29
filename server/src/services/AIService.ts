@@ -1,4 +1,8 @@
+import type Database from 'better-sqlite3';
 import type { MediaItem, IconicScene } from '../types/index.js';
+import * as queries from '../db/queries.js';
+import { decrypt } from '../utils/crypto.js';
+import { askClaude, isClaudeSignedIn, ClaudeUnavailableError, DEFAULT_CLAUDE_MODEL } from './claudeCode.js';
 
 const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 const DEFAULT_MODEL = 'google/gemini-3-flash-preview';
@@ -19,9 +23,38 @@ interface AIRawResult {
   filter?: 'movies' | 'shows' | 'all';
 }
 
-interface AIRequestOptions {
+export type AIProvider = 'openrouter' | 'claude';
+
+export interface AIRequestOptions {
+  provider?: AIProvider;
+  /** OpenRouter only */
   apiKey?: string;
   model?: string;
+}
+
+/** Read the user's AI settings: provider, its model, and the decrypted OpenRouter key. */
+export function getAIOptions(db: Database.Database): AIRequestOptions {
+  if (queries.getSetting(db, 'ai_provider') === 'claude') {
+    return { provider: 'claude', model: (queries.getSetting(db, 'claude_model') as string) || undefined };
+  }
+  const encrypted = queries.getSetting(db, 'openrouter_api_key') as string | undefined;
+  let apiKey: string | undefined;
+  if (encrypted) {
+    try { apiKey = decrypt(encrypted); } catch { /* unreadable key counts as no key */ }
+  }
+  return { provider: 'openrouter', apiKey, model: (queries.getSetting(db, 'openrouter_model') as string) || undefined };
+}
+
+export function defaultModelFor(provider?: AIProvider): string {
+  return provider === 'claude' ? DEFAULT_CLAUDE_MODEL : DEFAULT_MODEL;
+}
+
+/** Strip markdown code fences that some models add despite being asked for raw JSON. */
+function stripCodeFences(text: string): string {
+  const content = text.trim();
+  return content.startsWith('```')
+    ? content.replace(/^```(?:json)?\s*\n?/, '').replace(/\n?```\s*$/, '')
+    : content;
 }
 
 export class AIService {
@@ -36,9 +69,9 @@ export class AIService {
     return !!this.envApiKey;
   }
 
-  /** Check if AI is available given optional user-configured key. */
-  isAvailableWith(userApiKey?: string): boolean {
-    return !!(userApiKey || this.envApiKey);
+  /** Check if AI is available with the user's settings. */
+  async isAvailableWith(options: AIRequestOptions): Promise<boolean> {
+    return options.provider === 'claude' ? isClaudeSignedIn() : !!this.resolveApiKey(options);
   }
 
   /** Resolve the effective API key: user-configured takes priority, then env var. */
@@ -48,7 +81,11 @@ export class AIService {
 
   /** Resolve the effective model: user-configured takes priority, then default. */
   private resolveModel(options?: AIRequestOptions): string {
-    return options?.model || DEFAULT_MODEL;
+    return options?.model || defaultModelFor(options?.provider);
+  }
+
+  private assertConfigured(options?: AIRequestOptions): void {
+    if (options?.provider !== 'claude' && !this.resolveApiKey(options)) throw new Error('AI not configured');
   }
 
   /**
@@ -57,21 +94,31 @@ export class AIService {
   private async callLLM(
     feature: string,
     messages: { role: string; content: string }[],
-    params: { model: string; apiKey: string; max_tokens: number; temperature: number }
+    options: AIRequestOptions | undefined,
+    params: { max_tokens: number; temperature: number }
   ): Promise<string> {
+    this.assertConfigured(options);
+    const model = this.resolveModel(options);
     const startTime = Date.now();
-    console.log(`[AI:${feature}] Calling ${params.model} (max_tokens=${params.max_tokens})...`);
+    console.log(`[AI:${feature}] Calling ${model} (max_tokens=${params.max_tokens})...`);
+
+    if (options?.provider === 'claude') {
+      // Claude Code has no max_tokens or temperature setting.
+      const reply = await askClaude(messages.map(m => m.content).join('\n\n'), model);
+      console.log(`[AI:${feature}] Completed in ${Date.now() - startTime}ms`);
+      return stripCodeFences(reply);
+    }
 
     const response = await fetch(OPENROUTER_API_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${params.apiKey}`,
+        'Authorization': `Bearer ${this.resolveApiKey(options)}`,
         'HTTP-Referer': 'https://github.com/prevue',
         'X-Title': 'Prevue TV Guide',
       },
       body: JSON.stringify({
-        model: params.model,
+        model,
         messages,
         max_tokens: params.max_tokens,
         temperature: params.temperature,
@@ -92,16 +139,10 @@ export class AIService {
       usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
 
-    let content = data.choices?.[0]?.message?.content;
+    const content = data.choices?.[0]?.message?.content;
     if (!content) {
       console.error(`[AI:${feature}] Empty response in ${elapsed}ms`);
       throw new Error('No response from AI');
-    }
-
-    // Strip markdown code fences that some models add despite json response_format
-    content = content.trim();
-    if (content.startsWith('```')) {
-      content = content.replace(/^```(?:json)?\s*\n?/, '').replace(/\n?```\s*$/, '');
     }
 
     const tokens = data.usage;
@@ -110,7 +151,7 @@ export class AIService {
       : '';
     console.log(`[AI:${feature}] Completed in ${elapsed}ms${tokenStr}`);
 
-    return content;
+    return stripCodeFences(content);
   }
 
   async createChannelFromPrompt(
@@ -118,13 +159,6 @@ export class AIService {
     libraryItems: MediaItem[],
     options?: AIRequestOptions
   ): Promise<AIChannelResult> {
-    const apiKey = this.resolveApiKey(options);
-    if (!apiKey) {
-      throw new Error('OpenRouter API key not configured');
-    }
-
-    const model = this.resolveModel(options);
-
     // Build compact library with short index keys to minimize tokens
     const { summary, movieKeyToId, seriesKeyToEpisodeIds } = this.buildLibrarySummary(libraryItems);
 
@@ -147,7 +181,7 @@ ${summary}`;
     const content = await this.callLLM('channel-create', [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: prompt },
-    ], { model, apiKey, max_tokens: 2048, temperature: 0.3 });
+    ], options, { max_tokens: 2048, temperature: 0.3 });
 
     // Parse the JSON response
     const raw = JSON.parse(content) as AIRawResult;
@@ -193,8 +227,7 @@ ${summary}`;
     programs: { key: string; label: string }[],
     options?: AIRequestOptions
   ): Promise<Record<string, string[]>> {
-    const apiKey = this.resolveApiKey(options);
-    if (!apiKey) throw new Error('OpenRouter API key not configured');
+    this.assertConfigured(options);
     if (programs.length === 0) return {};
 
     const CHUNK_SIZE = 100;
@@ -206,6 +239,8 @@ ${summary}`;
         const chunkResult = await this.fetchProgramFactsChunk(chunk, options);
         Object.assign(result, chunkResult);
       } catch (err) {
+        // Callers save blanks for failed titles, so an account problem must not look like "no results".
+        if (err instanceof ClaudeUnavailableError) throw err;
         console.error(`[AIService] Program facts chunk ${i / CHUNK_SIZE + 1} failed:`, (err as Error).message);
       }
     }
@@ -216,9 +251,6 @@ ${summary}`;
     programs: { key: string; label: string }[],
     options?: AIRequestOptions
   ): Promise<Record<string, string[]>> {
-    const apiKey = this.resolveApiKey(options)!;
-    const model = this.resolveModel(options);
-
     const listing = programs.map((p, i) => `${i + 1}. [${p.key}] ${p.label}`).join('\n');
 
     const systemPrompt = `You are a fun TV trivia host. For EACH item, return exactly 5 interesting, entertaining facts. Facts can include behind-the-scenes details, casting trivia, box office milestones, cultural impact, easter eggs, awards, or connections to other media.
@@ -229,7 +261,7 @@ Return ONLY a JSON object where each key is the bracketed identifier from the li
     const content = await this.callLLM(`program-facts (${programs.length} items)`, [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: `Currently airing programs:\n${listing}` },
-    ], { model, apiKey, max_tokens: 16384, temperature: 0.7 });
+    ], options, { max_tokens: 16384, temperature: 0.7 });
 
     const parsed = JSON.parse(content) as Record<string, string[]>;
     const result: Record<string, string[]> = {};
@@ -250,8 +282,7 @@ Return ONLY a JSON object where each key is the bracketed identifier from the li
     movies: { key: string; title: string; year: number | null; durationMinutes: number }[],
     options?: AIRequestOptions
   ): Promise<Record<string, IconicScene[]>> {
-    const apiKey = this.resolveApiKey(options);
-    if (!apiKey) throw new Error('OpenRouter API key not configured');
+    this.assertConfigured(options);
     if (movies.length === 0) return {};
 
     const CHUNK_SIZE = 100;
@@ -263,6 +294,8 @@ Return ONLY a JSON object where each key is the bracketed identifier from the li
         const chunkResult = await this.fetchIconicScenesChunk(chunk, options);
         Object.assign(result, chunkResult);
       } catch (err) {
+        // Callers save blanks for failed titles, so an account problem must not look like "no results".
+        if (err instanceof ClaudeUnavailableError) throw err;
         console.error(`[AIService] Iconic scenes chunk ${i / CHUNK_SIZE + 1} failed:`, (err as Error).message);
         // Fill failed chunk with empty arrays
         for (const movie of chunk) {
@@ -277,9 +310,6 @@ Return ONLY a JSON object where each key is the bracketed identifier from the li
     movies: { key: string; title: string; year: number | null; durationMinutes: number }[],
     options?: AIRequestOptions
   ): Promise<Record<string, IconicScene[]>> {
-    const apiKey = this.resolveApiKey(options)!;
-    const model = this.resolveModel(options);
-
     const listing = movies.map((m, i) => {
       const yearStr = m.year ? ` (${m.year})` : '';
       return `${i + 1}. [${m.key}] "${m.title}"${yearStr} — ${m.durationMinutes} min`;
@@ -306,7 +336,7 @@ Example: {"movie_abc": [{"name": "...", "timestamp_minutes": 45, "end_minutes": 
     const content = await this.callLLM(`iconic-scenes (${movies.length} movies)`, [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: `Movies:\n${listing}` },
-    ], { model, apiKey, max_tokens: 32768, temperature: 0.2 });
+    ], options, { max_tokens: 32768, temperature: 0.2 });
 
     const parsed = JSON.parse(content) as Record<string, IconicScene[]>;
 
@@ -344,10 +374,6 @@ Example: {"movie_abc": [{"name": "...", "timestamp_minutes": 45, "end_minutes": 
     durationMinutes: number,
     options?: AIRequestOptions
   ): Promise<string> {
-    const apiKey = this.resolveApiKey(options);
-    if (!apiKey) throw new Error('AI not configured');
-    const model = this.resolveModel(options);
-
     const yearStr = year ? ` (${year})` : '';
     const systemPrompt = `Catch up a viewer who tuned into a movie late. Write short, direct sentences. No filler. Say what happened and what's on screen now. Never say "you missed." No spoilers past the elapsed time. 3-4 sentences max.
 
@@ -360,7 +386,7 @@ Viewer tuned in at: ${elapsedMinutes} minutes into the film`;
     const content = await this.callLLM('catch-up', [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
-    ], { model, apiKey, max_tokens: 300, temperature: 0.3 });
+    ], options, { max_tokens: 300, temperature: 0.3 });
 
     const parsed = JSON.parse(content) as { summary?: string };
     if (!parsed.summary || typeof parsed.summary !== 'string') {
@@ -397,10 +423,6 @@ Viewer tuned in at: ${elapsedMinutes} minutes into the film`;
     focusedChannelId: number | null,
     options?: AIRequestOptions
   ): Promise<{ channelIds: number[]; reason: string }> {
-    const apiKey = this.resolveApiKey(options);
-    if (!apiKey) throw new Error('AI not configured');
-    const model = this.resolveModel(options);
-
     if (channels.length === 0) return { channelIds: [], reason: 'No channels available' };
 
     const systemPrompt = `You are a TV guide assistant. The user wants to narrow down which channels to watch based on what's currently airing. You receive a short user intent and a list of channels with their current program.
@@ -438,7 +460,7 @@ ${lines.join('\n')}`;
     const content = await this.callLLM('channel-filter', [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
-    ], { model, apiKey, max_tokens: 512, temperature: 0.3 });
+    ], options, { max_tokens: 512, temperature: 0.3 });
 
     const parsed = JSON.parse(content) as { channelIds?: unknown; reason?: unknown };
     const rawIds = Array.isArray(parsed.channelIds) ? parsed.channelIds : [];
@@ -472,10 +494,6 @@ ${lines.join('\n')}`;
     }[],
     options?: AIRequestOptions
   ): Promise<{ key: string; reason: string; score: number }[]> {
-    const apiKey = this.resolveApiKey(options);
-    if (!apiKey) throw new Error('AI not configured');
-    const model = this.resolveModel(options);
-
     if (candidates.length === 0) return [];
 
     const systemPrompt = `You are a personal movie & TV recommendation engine for a home media library.
@@ -517,7 +535,7 @@ ${candidateLines.join('\n')}`;
     const content = await this.callLLM('hidden-gems', [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userMessage },
-    ], { model, apiKey, max_tokens: 4096, temperature: 0.5 });
+    ], options, { max_tokens: 4096, temperature: 0.5 });
 
     const parsed = JSON.parse(content) as { gems?: { key: string; reason: string; score: number }[] };
     if (!parsed.gems || !Array.isArray(parsed.gems)) return [];
@@ -605,5 +623,3 @@ ${candidateLines.join('\n')}`;
     return { summary: lines.join('\n'), movieKeyToId, seriesKeyToEpisodeIds };
   }
 }
-
-export const DEFAULT_AI_MODEL = DEFAULT_MODEL;

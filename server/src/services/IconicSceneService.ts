@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { IconicScene } from '../types/index.js';
 import type { AIService } from './AIService.js';
+import { ClaudeUnavailableError } from './claudeCode.js';
 import { getIconicScenes, upsertIconicScenes, getIconicScenesForItems } from '../db/queries.js';
 
 interface AIRequestOptions {
@@ -53,6 +54,7 @@ export class IconicSceneService {
       }
     } catch (err) {
       console.error('[IconicScenes] Batch generation failed:', (err as Error).message);
+      if (err instanceof ClaudeUnavailableError) return; // signed out or over the plan limit: try again later
       // Cache empty arrays for all uncached movies to avoid retrying
       for (const movie of uncached) {
         upsertIconicScenes(this.db, movie.mediaItemId, []);

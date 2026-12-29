@@ -216,7 +216,7 @@ Create a channel from a natural language prompt using AI.
 }
 ```
 
-**Requires:** OpenRouter API key configured in settings.
+**Requires:** an AI provider configured in settings.
 
 ### `PUT /api/channels/:id`
 
@@ -277,6 +277,7 @@ Get AI configuration (keys are masked).
 
 ```json
 {
+  "provider": "openrouter",
   "hasKey": true,
   "hasUserKey": true,
   "hasEnvKey": false,
@@ -288,12 +289,13 @@ Get AI configuration (keys are masked).
 
 ### `PUT /api/channels/ai/config`
 
-Update the OpenRouter API key and/or model.
+Update the provider (`openrouter` or `claude`), OpenRouter API key and/or model. Each provider keeps its own model.
 
 **Body:**
 
 ```json
 {
+  "provider": "openrouter",
   "apiKey": "sk-or-...",
   "model": "openai/gpt-4o"
 }

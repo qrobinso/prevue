@@ -213,6 +213,7 @@ export async function getAIStatus(): Promise<{ available: boolean }> {
 }
 
 export interface AIConfig {
+  provider: 'openrouter' | 'claude';
   hasKey: boolean;
   hasUserKey: boolean;
   hasEnvKey: boolean;
@@ -225,7 +226,7 @@ export async function getAIConfig(): Promise<AIConfig> {
   return request('/channels/ai/config');
 }
 
-export async function updateAIConfig(config: { apiKey?: string; model?: string }): Promise<AIConfig> {
+export async function updateAIConfig(config: { provider?: AIConfig['provider']; apiKey?: string; model?: string }): Promise<AIConfig> {
   return request('/channels/ai/config', {
     method: 'PUT',
     body: JSON.stringify(config),

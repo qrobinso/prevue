@@ -24,7 +24,7 @@ Additional presets available in Settings:
 
 ### AI Channel Creation
 
-With an OpenRouter API key, you can create channels by describing them:
+With an AI provider set up (OpenRouter or Claude Code), you can create channels by describing them:
 
 > "80s action movies", "Studio Ghibli marathon", "movies about space exploration"
 
@@ -61,7 +61,7 @@ personal guides instead of one shared set of preferences. Switch profiles from t
 
 - Media servers (Jellyfin/Plex) and library sync
 - Channel definitions, presets, and the generated schedule itself
-- OpenRouter API key and AI service configuration
+- AI provider (OpenRouter or Claude Code) and model
 - IPTV (M3U/XMLTV) output configuration
 - Aggregate metrics and connected-device tracking
 
@@ -98,7 +98,7 @@ are personal; they are still shared across every profile on the instance.
 
 ## Iconic Scene Detection
 
-AI identifies famous movie moments and surfaces them across the UI as they happen. Enable in **Settings > General > AI** with an OpenRouter API key.
+AI identifies famous movie moments and surfaces them across the UI as they happen. Enable in **Settings > General > AI** once an AI provider is set up.
 
 ### How It Works
 
@@ -125,7 +125,7 @@ When one of these scenes is playing live, the guide shows a purple dot and the p
 
 ## "What Did I Miss" (Catch-Up Summaries)
 
-Land on a movie already in progress and get a quick spoiler-free summary. Enable in **Settings > General > AI** with an OpenRouter API key.
+Land on a movie already in progress and get a quick spoiler-free summary. Enable in **Settings > General > AI** once an AI provider is set up.
 
 ### How It Works
 

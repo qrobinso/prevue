@@ -235,15 +235,16 @@ See `.env.example` for full list:
 5. **Kids Rating Separation**: Don't mix kids and adult content on same channel (enforced in ScheduleEngine)
 6. **Per-Profile Prefs Live in the DB**: Per-profile preferences live in the `profiles.prefs` JSON blob and are read/written via `usePref`, never `localStorage`. Only client identity (`prevue_client_id`), the active profile id (`prevue_active_profile_id`), the migration guard flag (`prevue_prefs_migrated`), and volume/mute stay in `localStorage`.
 
-## AI Features (Optional, OpenRouter)
+## AI Features (Optional)
 
-All AI features are **opt-in** and require `OPENROUTER_API_KEY` (configured via Settings → AI, persisted in DB):
-- **AIService** — shared client for OpenRouter requests, model selection, prompt templates
+All AI features are **opt-in** and require a provider chosen in Settings → AI (`ai_provider` setting): OpenRouter (key in DB or `OPENROUTER_API_KEY`) or Claude Code (the server owner's own signed-in `claude` CLI):
+- **AIService** — shared client for all providers, model selection, prompt templates. Read settings with `getAIOptions(db)`
+- **claudeCode.ts** — runs prompts through the `claude` CLI. Never add a Claude login or store Claude credentials in Prevue: Anthropic's terms only allow sign-in through Claude Code itself
 - **HiddenGemsService** — analyzes watch history + library, flags underwatched quality titles (gold badge in guide, ticker rotation)
 - **IconicSceneService** — flags famous scenes timed to live playback
 - **AI channel creation / guide filter / Program Facts / What Did I Miss** — implemented via `AIService` + routes
 
-When adding AI work: never make it the default path; always gate on a settings toggle and degrade gracefully if the key is missing or the call fails.
+When adding AI work: never make it the default path; always gate on a settings toggle and degrade gracefully if the provider is not set up or the call fails.
 
 ## For Future Contributors
 

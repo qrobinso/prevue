@@ -4,22 +4,11 @@ import * as queries from '../db/queries.js';
 import type { ScheduleEngine } from '../services/ScheduleEngine.js';
 import type { MediaProvider } from '../services/MediaProvider.js';
 import type { MediaItem, ScheduleProgram } from '../types/index.js';
-import { AIService } from '../services/AIService.js';
-import { decrypt } from '../utils/crypto.js';
+import { AIService, getAIOptions } from '../services/AIService.js';
 import { isRatingWithinCeiling } from '../utils/ratingCeiling.js';
 
 export const tickerRoutes = Router();
 const aiService = new AIService();
-
-function getUserAIKey(db: import('better-sqlite3').Database): string | undefined {
-  const encrypted = queries.getSetting(db, 'openrouter_api_key') as string | undefined;
-  if (!encrypted) return undefined;
-  try { return decrypt(encrypted); } catch { return undefined; }
-}
-
-function getUserAIModel(db: import('better-sqlite3').Database): string | undefined {
-  return (queries.getSetting(db, 'openrouter_model') as string) || undefined;
-}
 
 interface TickerItem {
   id: string;
@@ -165,16 +154,12 @@ tickerRoutes.post('/facts/batch', async (req: Request, res: Response) => {
 
     // If there are uncached items, call the LLM once
     if (uncached.length > 0) {
-      const userKey = getUserAIKey(db);
-      const userModel = getUserAIModel(db);
-      if (!aiService.isAvailableWith(userKey)) {
+      const aiOptions = getAIOptions(db);
+      if (!await aiService.isAvailableWith(aiOptions)) {
         return res.json({ facts: result }); // Return cached results only
       }
 
-      const batchResult = await aiService.getBatchProgramFacts(uncached, {
-        apiKey: userKey,
-        model: userModel,
-      });
+      const batchResult = await aiService.getBatchProgramFacts(uncached, aiOptions);
 
       // Persist each result to SQLite
       for (const [key, facts] of Object.entries(batchResult)) {

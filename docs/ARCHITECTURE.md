@@ -473,7 +473,7 @@ resolve.
 ## Future Improvements
 
 1. **Playlist Support**: Allow users to create custom playlists as channels
-2. **AI Channel Creation**: Describe a channel in natural language (via OpenRouter)
+2. **AI Channel Creation**: Describe a channel in natural language (via OpenRouter or Claude Code)
 3. **Mobile UI**: Responsive design for tablet/phone (partially done)
 4. **Watch History**: Track what user has watched across sessions
 5. **Resume Playback**: Remember seek position per item

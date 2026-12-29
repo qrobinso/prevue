@@ -24,12 +24,11 @@ import { ScheduleEngine } from './services/ScheduleEngine.js';
 import { ChannelManager } from './services/ChannelManager.js';
 import { syncAndRefresh } from './services/LibraryRefresh.js';
 import { MetricsService } from './services/MetricsService.js';
-import { AIService } from './services/AIService.js';
+import { AIService, getAIOptions } from './services/AIService.js';
 import { IconicSceneService } from './services/IconicSceneService.js';
 import { HiddenGemsService } from './services/HiddenGemsService.js';
 import { authMiddleware, isAuthEnabled } from './middleware/auth.js';
 import { profileResolver } from './middleware/profileResolver.js';
-import { decrypt } from './utils/crypto.js';
 import * as queries from './db/queries.js';
 import { buildPrevueTxt } from './utils/mdns.js';
 
@@ -385,24 +384,13 @@ async function bootSequence() {
   startScheduleAutoUpdateJob();
 }
 
-/** Resolve AI API options from user settings (encrypted key + model). */
-function getAIOptions(): { apiKey?: string; model?: string } {
-  const encrypted = queries.getSetting(db, 'openrouter_api_key') as string | undefined;
-  let apiKey: string | undefined;
-  if (encrypted) {
-    try { apiKey = decrypt(encrypted); } catch { /* ignore */ }
-  }
-  const model = (queries.getSetting(db, 'openrouter_model') as string) || undefined;
-  return { apiKey, model };
-}
-
 /**
  * Scan current schedule blocks for movies and trigger iconic scene generation
  * for any uncached movies. Runs in background, non-blocking.
  */
 async function triggerIconicSceneGeneration(): Promise<void> {
-  const options = getAIOptions();
-  if (!aiService.isAvailableWith(options.apiKey)) return;
+  const options = getAIOptions(db);
+  if (!await aiService.isAvailableWith(options)) return;
 
   const channels = queries.getAllChannels(db);
   const now = new Date().toISOString();

@@ -4,29 +4,28 @@ import * as queries from '../db/queries.js';
 import type { ChannelManager } from '../services/ChannelManager.js';
 import type { ScheduleEngine } from '../services/ScheduleEngine.js';
 import { exclusive, syncAndRemap } from '../services/LibraryRefresh.js';
-import { AIService, DEFAULT_AI_MODEL } from '../services/AIService.js';
+import { AIService, getAIOptions, defaultModelFor } from '../services/AIService.js';
 import type { MediaProvider } from '../services/MediaProvider.js';
 import { broadcast } from '../websocket/index.js';
-import { encrypt, decrypt } from '../utils/crypto.js';
+import { encrypt } from '../utils/crypto.js';
 import { isRatingWithinCeiling } from '../utils/ratingCeiling.js';
 
 export const channelRoutes = Router();
 const aiService = new AIService();
 
-/** Read user-configured OpenRouter API key from settings (decrypted). */
-function getUserAIKey(db: import('better-sqlite3').Database): string | undefined {
-  const encrypted = queries.getSetting(db, 'openrouter_api_key') as string | undefined;
-  if (!encrypted) return undefined;
-  try {
-    return decrypt(encrypted);
-  } catch {
-    return undefined;
-  }
-}
-
-/** Read user-configured OpenRouter model from settings. */
-function getUserAIModel(db: import('better-sqlite3').Database): string | undefined {
-  return (queries.getSetting(db, 'openrouter_model') as string) || undefined;
+/** AI settings as shown to clients (never exposes the raw key). */
+async function getAIConfig(db: import('better-sqlite3').Database) {
+  const options = getAIOptions(db);
+  const available = await aiService.isAvailableWith(options);
+  return {
+    provider: options.provider,
+    hasKey: available,
+    hasUserKey: !!options.apiKey,
+    hasEnvKey: aiService.isAvailable(),
+    model: options.model || defaultModelFor(options.provider),
+    defaultModel: defaultModelFor(options.provider),
+    available,
+  };
 }
 
 // GET /api/channels/recommend - Smart channel recommendation for auto-tune
@@ -190,11 +189,10 @@ channelRoutes.post('/ai', async (req: Request, res: Response) => {
   try {
     const { channelManager, mediaProvider, wss, db } = req.app.locals;
 
-    const userKey = getUserAIKey(db);
-    const userModel = getUserAIModel(db);
+    const aiOptions = getAIOptions(db);
 
-    if (!aiService.isAvailableWith(userKey)) {
-      res.status(503).json({ error: 'AI service not configured. Add your OpenRouter API key in Settings > Channels > AI Create.' });
+    if (!await aiService.isAvailableWith(aiOptions)) {
+      res.status(503).json({ error: 'AI service not configured. Set it up in Settings > General > AI.' });
       return;
     }
 
@@ -206,10 +204,7 @@ channelRoutes.post('/ai', async (req: Request, res: Response) => {
     }
 
     const libraryItems = (mediaProvider as MediaProvider).getLibraryItems();
-    const aiResult = await aiService.createChannelFromPrompt(prompt, libraryItems, {
-      apiKey: userKey,
-      model: userModel,
-    });
+    const aiResult = await aiService.createChannelFromPrompt(prompt, libraryItems, aiOptions);
 
     const channel = (channelManager as ChannelManager).createCustomChannel(
       aiResult.name,
@@ -235,18 +230,14 @@ channelRoutes.put('/:id/ai-refresh', async (req: Request, res: Response) => {
     if (!channel) { res.status(404).json({ error: 'Channel not found' }); return; }
     if (!channel.ai_prompt) { res.status(400).json({ error: 'Channel has no AI prompt' }); return; }
 
-    const userKey = getUserAIKey(db);
-    const userModel = getUserAIModel(db);
-    if (!aiService.isAvailableWith(userKey)) {
+    const aiOptions = getAIOptions(db);
+    if (!await aiService.isAvailableWith(aiOptions)) {
       res.status(503).json({ error: 'AI service not configured' });
       return;
     }
 
     const libraryItems = (mediaProvider as MediaProvider).getLibraryItems();
-    const aiResult = await aiService.createChannelFromPrompt(channel.ai_prompt, libraryItems, {
-      apiKey: userKey,
-      model: userModel,
-    });
+    const aiResult = await aiService.createChannelFromPrompt(channel.ai_prompt, libraryItems, aiOptions);
 
     // Update channel items with fresh AI results
     const updated = queries.updateChannel(db, id, { item_ids: aiResult.item_ids });
@@ -411,36 +402,34 @@ channelRoutes.get('/ai/suggestions', (req: Request, res: Response) => {
 });
 
 // GET /api/channels/ai/status - Check AI availability
-channelRoutes.get('/ai/status', (req: Request, res: Response) => {
+channelRoutes.get('/ai/status', async (req: Request, res: Response) => {
   const { db } = req.app.locals;
-  const userKey = getUserAIKey(db);
-  res.json({ available: aiService.isAvailableWith(userKey) });
+  res.json({ available: await aiService.isAvailableWith(getAIOptions(db)) });
 });
 
 // GET /api/channels/ai/config - Get AI configuration (never exposes raw key)
-channelRoutes.get('/ai/config', (req: Request, res: Response) => {
+channelRoutes.get('/ai/config', async (req: Request, res: Response) => {
   try {
     const { db } = req.app.locals;
-    const userKey = getUserAIKey(db);
-    const userModel = getUserAIModel(db);
-    res.json({
-      hasKey: !!(userKey || aiService.isAvailable()),
-      hasUserKey: !!userKey,
-      hasEnvKey: aiService.isAvailable(),
-      model: userModel || DEFAULT_AI_MODEL,
-      defaultModel: DEFAULT_AI_MODEL,
-      available: aiService.isAvailableWith(userKey),
-    });
+    res.json(await getAIConfig(db));
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
 });
 
 // PUT /api/channels/ai/config - Update AI configuration
-channelRoutes.put('/ai/config', (req: Request, res: Response) => {
+channelRoutes.put('/ai/config', async (req: Request, res: Response) => {
   try {
     const { db } = req.app.locals;
-    const { apiKey, model } = req.body;
+    const { apiKey, model, provider } = req.body;
+
+    if (provider !== undefined) {
+      if (provider !== 'openrouter' && provider !== 'claude') {
+        res.status(400).json({ error: "provider must be 'openrouter' or 'claude'" });
+        return;
+      }
+      queries.setSetting(db, 'ai_provider', provider);
+    }
 
     if (apiKey !== undefined) {
       if (apiKey === '' || apiKey === null) {
@@ -453,20 +442,12 @@ channelRoutes.put('/ai/config', (req: Request, res: Response) => {
     }
 
     if (model !== undefined) {
-      queries.setSetting(db, 'openrouter_model', model || '');
+      const modelKey = getAIOptions(db).provider === 'claude' ? 'claude_model' : 'openrouter_model';
+      queries.setSetting(db, modelKey, model || '');
     }
 
     // Return updated config
-    const userKey = getUserAIKey(db);
-    const userModel = getUserAIModel(db);
-    res.json({
-      hasKey: !!(userKey || aiService.isAvailable()),
-      hasUserKey: !!userKey,
-      hasEnvKey: aiService.isAvailable(),
-      model: userModel || DEFAULT_AI_MODEL,
-      defaultModel: DEFAULT_AI_MODEL,
-      available: aiService.isAvailableWith(userKey),
-    });
+    res.json(await getAIConfig(db));
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }

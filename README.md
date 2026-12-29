@@ -30,9 +30,9 @@ Open source under CC BY-NC-SA 4.0. Free for personal and non-commercial use.
 - **IPTV server** - M3U playlist and XMLTV EPG for Kodi, VLC, Jellyfin, TiviMate, etc.
 - **Open source** - CC BY-NC-SA 4.0, non-commercial use
 
-### AI Features (opt-in, OpenRouter)
+### AI Features (opt-in)
 
-All AI features are off by default and require your own [OpenRouter](https://openrouter.ai) API key. Configure once in **Settings → AI**, then toggle individual features on.
+All AI features are off by default and need either your own [OpenRouter](https://openrouter.ai) API key or your own Claude subscription through [Claude Code](docs/CONFIGURATION.md#using-your-claude-subscription). Configure once in **Settings → AI**, then toggle individual features on.
 
 - **AI channel creation** - describe a channel in plain English ("90s nostalgia", "Christopher Nolan marathon", "comfort food sitcoms") and it builds itself with the right programs from your library.
 - **AI guide filter** - tap the Sparkle button above the guide and ask for whatever fits the moment ("something funny under 90 minutes", "nothing too heavy"). The LLM narrows the channel list on the fly. Session-only and stacks with your existing filter pills.

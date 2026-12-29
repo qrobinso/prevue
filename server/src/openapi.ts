@@ -164,7 +164,8 @@ export const openApiSpec = {
       AIConfig: {
         type: 'object',
         properties: {
-          hasKey: { type: 'boolean' },
+          provider: { type: 'string', enum: ['openrouter', 'claude'] },
+          hasKey: { type: 'boolean', description: 'AI is ready to use with the selected provider' },
           hasUserKey: { type: 'boolean' },
           hasEnvKey: { type: 'boolean' },
           model: { type: 'string' },
@@ -252,7 +253,7 @@ export const openApiSpec = {
       post: {
         tags: ['Channels'],
         summary: 'Create channel via AI',
-        description: 'Generate a channel from a natural language prompt. Requires OpenRouter API key.',
+        description: 'Generate a channel from a natural language prompt. Requires an AI provider (OpenRouter or Claude Code).',
         requestBody: {
           required: true,
           content: { 'application/json': { schema: { type: 'object', required: ['prompt'], properties: { prompt: { type: 'string', example: '90s action movies' } } } } },
@@ -277,7 +278,7 @@ export const openApiSpec = {
         tags: ['Channels'],
         summary: 'Update AI configuration',
         requestBody: {
-          content: { 'application/json': { schema: { type: 'object', properties: { apiKey: { type: 'string', nullable: true }, model: { type: 'string' } } } } },
+          content: { 'application/json': { schema: { type: 'object', properties: { provider: { type: 'string', enum: ['openrouter', 'claude'] }, apiKey: { type: 'string', nullable: true }, model: { type: 'string' } } } } },
         },
         responses: { 200: { description: 'Updated config', content: { 'application/json': { schema: { $ref: '#/components/schemas/AIConfig' } } } } },
       },

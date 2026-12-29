@@ -5,10 +5,9 @@ import type { MediaProvider } from '../services/MediaProvider.js';
 import type { ScheduleEngine } from '../services/ScheduleEngine.js';
 import type { IconicSceneService } from '../services/IconicSceneService.js';
 import type { HiddenGemsService } from '../services/HiddenGemsService.js';
-import { AIService } from '../services/AIService.js';
+import { AIService, getAIOptions } from '../services/AIService.js';
 import type { ScheduleBlockParsed } from '../types/index.js';
 import { broadcast } from '../websocket/index.js';
-import { decrypt } from '../utils/crypto.js';
 import { isRatingWithinCeiling } from '../utils/ratingCeiling.js';
 
 const aiService = new AIService();
@@ -256,14 +255,9 @@ scheduleRoutes.post('/iconic-scenes/refresh', async (req: Request, res: Response
     }
 
     // Resolve AI options from encrypted settings
-    const encrypted = queries.getSetting(db, 'openrouter_api_key') as string | undefined;
-    let apiKey: string | undefined;
-    if (encrypted) {
-      try { apiKey = decrypt(encrypted); } catch { /* ignore */ }
-    }
-    const model = (queries.getSetting(db, 'openrouter_model') as string) || undefined;
+    const aiOptions = getAIOptions(db);
 
-    await (iconicSceneService as IconicSceneService).generateForMovies(movies, { apiKey, model });
+    await (iconicSceneService as IconicSceneService).generateForMovies(movies, aiOptions);
     const lastRefreshed = queries.getIconicScenesLastRefreshed(db);
     res.json({ success: true, count: movies.length, lastRefreshed });
   } catch (err) {
@@ -304,16 +298,11 @@ scheduleRoutes.post('/hidden-gems/refresh', async (req: Request, res: Response) 
     }
 
     // Resolve AI options from encrypted settings
-    const encrypted = queries.getSetting(db, 'openrouter_api_key') as string | undefined;
-    let apiKey: string | undefined;
-    if (encrypted) {
-      try { apiKey = decrypt(encrypted); } catch { /* ignore */ }
-    }
-    const model = (queries.getSetting(db, 'openrouter_model') as string) || undefined;
+    const aiOptions = getAIOptions(db);
 
     const count = await (hiddenGemsService as HiddenGemsService).generateGems(
       mediaProvider as MediaProvider,
-      { apiKey, model },
+      aiOptions,
     );
     const lastRefreshed = queries.getHiddenGemsLastRefreshed(db);
     res.json({ success: true, count, lastRefreshed });
@@ -334,14 +323,9 @@ scheduleRoutes.post('/catch-up', async (req: Request, res: Response) => {
     }
 
     // Resolve AI credentials
-    const encrypted = queries.getSetting(db, 'openrouter_api_key') as string | undefined;
-    let apiKey: string | undefined;
-    if (encrypted) {
-      try { apiKey = decrypt(encrypted); } catch { /* ignore */ }
-    }
-    const model = (queries.getSetting(db, 'openrouter_model') as string) || undefined;
+    const aiOptions = getAIOptions(db);
 
-    if (!aiService.isAvailableWith(apiKey)) {
+    if (!await aiService.isAvailableWith(aiOptions)) {
       res.status(503).json({ error: 'AI service not configured' });
       return;
     }
@@ -358,7 +342,7 @@ scheduleRoutes.post('/catch-up', async (req: Request, res: Response) => {
     const flightKey = `${mediaItemId}:${timeBucket}`;
     let promise = catchUpInFlight.get(flightKey);
     if (!promise) {
-      promise = aiService.generateCatchUpSummary(title, year ?? null, elapsedMinutes, durationMinutes, { apiKey, model })
+      promise = aiService.generateCatchUpSummary(title, year ?? null, elapsedMinutes, durationMinutes, aiOptions)
         .then(summary => {
           queries.setCatchUpSummary(db, mediaItemId, timeBucket, summary);
           return summary;
@@ -392,14 +376,9 @@ scheduleRoutes.post('/ai-filter', async (req: Request, res: Response) => {
       return;
     }
 
-    const encrypted = queries.getSetting(db, 'openrouter_api_key') as string | undefined;
-    let apiKey: string | undefined;
-    if (encrypted) {
-      try { apiKey = decrypt(encrypted); } catch { /* ignore */ }
-    }
-    const model = (queries.getSetting(db, 'openrouter_model') as string) || undefined;
+    const aiOptions = getAIOptions(db);
 
-    if (!aiService.isAvailableWith(apiKey)) {
+    if (!await aiService.isAvailableWith(aiOptions)) {
       res.status(503).json({ error: 'AI service not configured' });
       return;
     }
@@ -409,7 +388,7 @@ scheduleRoutes.post('/ai-filter', async (req: Request, res: Response) => {
       query.trim(),
       channels as Parameters<typeof aiService.generateChannelFilter>[1],
       focusedId,
-      { apiKey, model },
+      aiOptions,
     );
     res.json(result);
   } catch (err) {

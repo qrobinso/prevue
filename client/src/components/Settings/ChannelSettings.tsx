@@ -1110,7 +1110,7 @@ export default function ChannelSettings() {
 
             {!aiConfig?.hasKey && !aiConfig?.hasEnvKey ? (
               <div className="settings-ai-unconfigured">
-                <p>Configure your OpenRouter API key in General &rarr; AI to start creating AI channels.</p>
+                <p>Set up AI in General &rarr; AI to start creating AI channels.</p>
               </div>
             ) : (
               <>
