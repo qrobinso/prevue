@@ -210,32 +210,11 @@ export class PlexClient extends AbstractMediaProvider {
       }
     }));
 
-    // Cache in memory
-    this.libraryItems.clear();
-    for (const item of allItems) {
-      this.libraryItems.set(item.Id, item);
-    }
-
-    // Cache in database
-    const serverStillExists = queries.getServerById(this.db, server.id);
-    if (serverStillExists) {
-      try {
-        const insertAll = this.db.transaction(() => {
-          queries.clearLibraryCache(this.db, server.id);
-          for (const item of allItems) {
-            queries.upsertLibraryItem(this.db, item.Id, server.id, item);
-          }
-        });
-        insertAll();
-      } catch (err) {
-        console.error('[Plex] Failed to cache library in database:', err);
-      }
-    }
-
+    const committed = this.commitLibrary(server, allItems);
     const movies = allItems.filter(i => i.Type === 'Movie');
     const episodes = allItems.filter(i => i.Type === 'Episode');
     console.log(`[Plex] Synced ${movies.length} movies and ${episodes.length} episodes`);
-    return allItems;
+    return committed;
   }
 
   private async fetchSectionItems(sectionKey: string, plexType: number): Promise<MediaItem[]> {
@@ -272,7 +251,9 @@ export class PlexClient extends AbstractMediaProvider {
       const showMeta = ep.SeriesId ? showMetaMap.get(ep.SeriesId) : undefined;
       if (showMeta) {
         if (!ep.Genres || ep.Genres.length === 0) ep.Genres = showMeta.genres;
-        if (!ep.OfficialRating) ep.OfficialRating = showMeta.contentRating;
+        if (!ep.OfficialRating || ep.OfficialRating.trim().toLowerCase() === 'not rated') {
+          ep.OfficialRating = showMeta.contentRating ?? ep.OfficialRating;
+        }
         if (!ep.Studios || ep.Studios.length === 0) ep.Studios = showMeta.studios;
         if (!ep.CommunityRating) ep.CommunityRating = showMeta.rating;
         if (!ep.AudienceRating) ep.AudienceRating = showMeta.audienceRating;

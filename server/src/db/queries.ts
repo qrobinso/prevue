@@ -155,7 +155,7 @@ export function createChannel(
 export function updateChannel(
   db: Database.Database,
   id: number,
-  data: Partial<Pick<ChannelParsed, 'name' | 'item_ids' | 'sort_order' | 'number' | 'preset_id' | 'filter'>>
+  data: Partial<Pick<ChannelParsed, 'name' | 'item_ids' | 'sort_order' | 'number' | 'preset_id' | 'filter' | 'type'>>
 ): ChannelParsed | undefined {
   const fields: string[] = [];
   const values: unknown[] = [];
@@ -163,6 +163,7 @@ export function updateChannel(
   if (data.name !== undefined) { fields.push('name = ?'); values.push(data.name); }
   if (data.item_ids !== undefined) { fields.push('item_ids = ?'); values.push(JSON.stringify(data.item_ids)); }
   if (data.preset_id !== undefined) { fields.push('preset_id = ?'); values.push(data.preset_id); }
+  if (data.type !== undefined) { fields.push('type = ?'); values.push(data.type); }
   if (data.filter !== undefined) { fields.push('filter = ?'); values.push(data.filter && JSON.stringify(data.filter)); }
   if (data.sort_order !== undefined) { fields.push('sort_order = ?'); values.push(data.sort_order); }
   if (data.number !== undefined) { fields.push('number = ?'); values.push(data.number); }
@@ -390,6 +391,10 @@ export function getAllSettings(db: Database.Database): Record<string, unknown> {
 export function getCachedLibrary(db: Database.Database, serverId: number): unknown[] {
   const rows = db.prepare('SELECT data FROM library_cache WHERE server_id = ?').all(serverId) as { data: string }[];
   return rows.map(r => JSON.parse(r.data));
+}
+
+export function countCachedLibrary(db: Database.Database, serverId: number): number {
+  return db.prepare('SELECT COUNT(*) FROM library_cache WHERE server_id = ?').pluck().get(serverId) as number;
 }
 
 export function upsertLibraryItem(db: Database.Database, id: string, serverId: number, data: unknown): void {

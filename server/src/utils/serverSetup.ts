@@ -3,6 +3,7 @@ import type { WebSocketServer } from 'ws';
 import type { MediaProvider } from '../services/MediaProvider.js';
 import type { ChannelManager } from '../services/ChannelManager.js';
 import type { ScheduleEngine } from '../services/ScheduleEngine.js';
+import { exclusive, syncAndRemap } from '../services/LibraryRefresh.js';
 import { broadcast } from '../websocket/index.js';
 import * as queries from '../db/queries.js';
 
@@ -10,7 +11,7 @@ import * as queries from '../db/queries.js';
  * Run the standard server setup sequence in the background after a new server is added:
  * sync library → generate default channels → build schedules → broadcast completion.
  *
- * Returns immediately; all work is fire-and-forget inside an async IIFE.
+ * Returns immediately; all work is fire-and-forget, after any channel job already running.
  */
 export function runServerSetup(
   provider: MediaProvider,
@@ -21,15 +22,14 @@ export function runServerSetup(
   providerLabel: string,
   onScheduleReady?: () => void,
 ): void {
-  (async () => {
+  void exclusive(async () => {
     try {
       console.log(`[Servers] Starting background sync for new ${providerLabel} server...`);
       broadcast(wss, { type: 'generation:progress', payload: { step: 'syncing', message: `Syncing library from ${providerLabel}...` } });
 
-      await provider.syncLibrary((message) => {
+      await syncAndRemap({ db, provider }, (message) => {
         broadcast(wss, { type: 'generation:progress', payload: { step: 'syncing', message } });
       });
-      queries.setSetting(db, 'last_library_sync', new Date().toISOString());
 
       broadcast(wss, { type: 'generation:progress', payload: { step: 'generating', message: 'Generating default channels...' } });
       const defaultPresets = ['auto-genres'];
@@ -48,5 +48,5 @@ export function runServerSetup(
       console.error(`[Servers] ${providerLabel} background sync failed:`, err);
       broadcast(wss, { type: 'generation:progress', payload: { step: 'error', message: (err as Error).message } });
     }
-  })();
+  });
 }

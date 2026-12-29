@@ -4,7 +4,7 @@ import * as queries from '../db/queries.js';
 import type { MediaProvider } from '../services/MediaProvider.js';
 import type { ChannelManager } from '../services/ChannelManager.js';
 import type { ScheduleEngine } from '../services/ScheduleEngine.js';
-import { syncAndRefresh } from '../services/LibraryRefresh.js';
+import { exclusive, syncAndRefresh, syncAndRemap } from '../services/LibraryRefresh.js';
 import { broadcast } from '../websocket/index.js';
 import { validateExternalUrl } from '../utils/urlValidation.js';
 import { JellyfinClient } from '../services/JellyfinClient.js';
@@ -360,10 +360,11 @@ serverRoutes.post('/:id/activate', async (req: Request, res: Response) => {
     // Reset API and re-sync with new active server
     const provider = req.app.locals.mediaProvider as MediaProvider;
     provider.resetApi();
-    await provider.syncLibrary();
-    queries.setSetting(db, 'last_library_sync', new Date().toISOString());
-    await (channelManager as ChannelManager).autoGenerateChannels();
-    await (scheduleEngine as ScheduleEngine).generateAllSchedules();
+    await exclusive(async () => {
+      await syncAndRemap({ db, provider });
+      await (channelManager as ChannelManager).regenerate();
+      await (scheduleEngine as ScheduleEngine).generateAllSchedules();
+    });
     broadcast(wss, { type: 'library:synced', payload: { item_count: provider.getLibraryItems().length } });
 
     res.json({ success: true });

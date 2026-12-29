@@ -276,6 +276,18 @@ export function limitGenreOverlap<T extends { items: MediaItem[] }>(channels: T[
   return channels.map(channel => ({ ...channel, items: limited.get(channel)! }));
 }
 
+/** Every key a channel can be built from: whole groups, plus their movie and TV halves. */
+export function itemsByKey(groups: ChannelGroup[]): Map<string, MediaItem[]> {
+  return new Map([
+    ...groups.flatMap(g => HALVES.map(half =>
+      [halfKey(g.key, half.suffix), g.items.filter(i => i.Type === half.type)] as const)),
+    // Whole groups last: a genre really named "Reality TV" beats the TV half of "Reality"
+    ...groups.map(g => [g.key, g.items] as const),
+  ]);
+}
+
+const halfKey = (key: string, suffix: string) => `${key}-${suffix.toLowerCase()}`;
+
 /** Turn a preset's groups into channels: split movies from TV, enforce minimums, pool what is too small. */
 export function shapeGroups(
   preset: ChannelPreset, groups: ChannelGroup[], filters: GlobalFilters, durationMs: (item: MediaItem) => number,
@@ -298,28 +310,35 @@ export function shapeGroups(
   const shape = (group: ChannelGroup, nameOf: (half?: string) => string) => {
     const parts = !split ? [{ ...group, name: nameOf() }] : HALVES.map(half => ({
       ...group,
-      key: `${group.key}-${half.suffix.toLowerCase()}`,
+      key: halfKey(group.key, half.suffix),
       name: nameOf(half.suffix),
       filter: { ...group.filter, ...half.filter },
       items: group.items.filter(i => i.Type === half.type),
     }));
     const enough = parts.filter(isEnough);
     if (enough.length === 0 && isEnough(group)) return { enough: [{ ...group, name: nameOf() }], tooSmall: [] };
-    return { enough, tooSmall: parts.filter(p => !enough.includes(p)).flatMap(p => p.items) };
+    return { enough, tooSmall: parts.filter(p => !enough.includes(p) && p.items.length > 0) };
   };
 
-  const shaped = groups.map(group => ({ group, ...shape(group, half => (half ? `${group.name} ${half}` : group.name)) }));
-  const channels = shaped.flatMap(s => s.enough);
-  if (kind === 'genres') return limitGenreOverlap(channels).filter(isEnough);
+  const shaped = groups.map(group => shape(group, half => (half ? `${group.name} ${half}` : group.name)));
+  let channels = shaped.flatMap(s => s.enough);
+  if (kind === 'genres') {
+    // Dropping a channel frees its titles for others, so share them out again
+    for (;;) {
+      const limited = limitGenreOverlap(channels);
+      if (limited.every(isEnough)) return limited;
+      channels = channels.filter((_, i) => isEnough(limited[i]));
+    }
+  }
 
   const mergedName = MERGED_NAMES[kind];
-  const small = shaped.filter(s => s.tooSmall.length > 0);
+  const small = shaped.flatMap(s => s.tooSmall);
   if (!mergedName || small.length === 0) return channels;
   const pool: ChannelGroup = {
     key: `${preset.id}:merged`,
     name: mergedName(),
-    filter: { ...preset.filter, mergedFrom: small.map(s => s.group.key) },
-    items: [...new Map(small.flatMap(s => s.tooSmall).map(i => [i.Id, i])).values()],
+    filter: { ...preset.filter, mergedFrom: small.map(part => part.key) },
+    items: [...new Map(small.flatMap(part => part.items).map(i => [i.Id, i])).values()],
   };
   return [...channels, ...shape(pool, mergedName).enough];
 }

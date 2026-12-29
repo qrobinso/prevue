@@ -46,45 +46,51 @@ export function buildIdRemap(before: MediaItem[], after: MediaItem[]): Map<strin
   return remap;
 }
 
-/**
- * Sync the library and carry channels and schedules over to any reissued IDs.
- * Returns false when the result looks too incomplete to act on.
- */
+// Items that left without a replacement. Removing and re-adding a library can span two syncs.
+// shortcut: kept in memory only, store it if restarts in between turn out to matter
+const vanished = new WeakMap<Database.Database, Map<string, MediaItem>>();
+
+/** Sync the library and carry channels and schedules over to any reissued IDs. */
 export async function syncAndRemap(
   { db, provider }: Pick<RefreshServices, 'db' | 'provider'>, onProgress?: (message: string) => void,
-): Promise<boolean> {
-  const before = provider.getLibraryItems();
+): Promise<void> {
+  const before = new Map(vanished.get(db));
+  for (const item of provider.getLibraryItems()) before.set(item.Id, item);
+
   const after = await provider.syncLibrary(onProgress);
-  if (after.length === 0 || after.length < before.length / 2) {
-    console.warn(`[LibraryRefresh] Library went from ${before.length} to ${after.length} items; leaving channels alone`);
-    return false;
-  }
+  if (after.length === 0) throw new Error('Library sync returned no items, so channels were left alone');
   queries.setSetting(db, 'last_library_sync', new Date().toISOString());
 
-  const remap = buildIdRemap(before, after);
+  const remap = buildIdRemap([...before.values()], after);
   if (remap.size > 0) {
     queries.remapItemIds(db, remap);
     console.log(`[LibraryRefresh] Carried ${remap.size} reissued IDs over`);
   }
-  return true;
+  for (const { Id } of after) before.delete(Id);
+  for (const id of remap.keys()) before.delete(id);
+  vanished.set(db, before);
 }
 
 let queue: Promise<unknown> = Promise.resolve();
 
-/** Sync, then update what is inside existing channels and repair schedules. Runs one at a time. */
+/** Run jobs that rewrite the generated channels one at a time, so none works from a stale view. */
+export function exclusive<T>(job: () => Promise<T>): Promise<T> {
+  const result = queue.then(job);
+  queue = result.catch(() => undefined);
+  return result;
+}
+
+/** Sync, then update what is inside existing channels and repair schedules. */
 export function syncAndRefresh(
   services: RefreshServices, onProgress?: (message: string) => void,
 ): Promise<{ changed: boolean }> {
-  const run = async () => {
-    if (!(await syncAndRemap(services, onProgress))) return { changed: false };
+  return exclusive(async () => {
+    await syncAndRemap(services, onProgress);
     const updated = await services.channelManager.refreshContents();
     const repaired = await services.scheduleEngine.repairSchedules();
     if (updated + repaired > 0) {
       console.log(`[LibraryRefresh] Updated ${updated} channels, repaired ${repaired} schedules`);
     }
     return { changed: updated + repaired > 0 };
-  };
-  const result = queue.then(run);
-  queue = result.catch(() => undefined);
-  return result;
+  });
 }

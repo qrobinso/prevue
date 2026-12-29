@@ -218,36 +218,9 @@ export class JellyfinClient extends AbstractMediaProvider {
     }
 
     inheritSeriesMetadata(episodes as MediaItem[], series as MediaItem[]);
-    const allItems = [...movies, ...episodes];
-
-    // Cache in memory
-    this.libraryItems.clear();
-    for (const item of allItems) {
-      this.libraryItems.set(item.Id!, item as MediaItem);
-    }
-
-    // Cache in database - verify server still exists before inserting
-    const serverStillExists = queries.getServerById(this.db, server.id);
-    if (!serverStillExists) {
-      console.error(`[Jellyfin] Server ${server.id} no longer exists, skipping database cache`);
-      return allItems as MediaItem[];
-    }
-
-    try {
-      const insertAll = this.db.transaction(() => {
-        queries.clearLibraryCache(this.db, server.id);
-        for (const item of allItems) {
-          queries.upsertLibraryItem(this.db, item.Id!, server.id, item);
-        }
-      });
-      insertAll();
-    } catch (err) {
-      console.error(`[Jellyfin] Failed to cache library in database:`, err);
-      // Continue - in-memory cache still works
-    }
-
+    const items = this.commitLibrary(server, [...movies, ...episodes] as MediaItem[]);
     console.log(`[Jellyfin] Synced ${movies.length} movies and ${episodes.length} episodes`);
-    return allItems as MediaItem[];
+    return items;
   }
 
   private async fetchItems(

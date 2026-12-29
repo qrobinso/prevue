@@ -145,7 +145,8 @@ Prevue is a full-stack application that emulates the cable TV experience using a
 - Regenerating keeps the ID, name and profile lineups of channels that still qualify
 
 **LibraryRefresh** (`services/LibraryRefresh.ts`), after every library sync:
-- Ignores a sync that failed, came back empty or lost more than half the library
+- Leaves everything alone when a sync failed or came back empty, or lost more than half the library (accepted only
+  if a second sync finds the same)
 - Carries channels and saved schedules over when the media server reissues item IDs
 - Updates what existing generated channels contain, never adding, removing or renaming channels
 - Rebuilds upcoming programs that point at missing items; what is on air stays
@@ -156,7 +157,8 @@ Prevue is a full-stack application that emulates the cable TV experience using a
 - Per-block algorithm:
   1. Build GlobalScheduleTracker (prevent same item on 2+ channels simultaneously)
   2. For each channel, pick programs deterministically:
-     - Keep titles that fit, are not airing elsewhere at that time, and match the block's kids/adult side
+     - Keep titles that fit, are not airing elsewhere at that time, and match the current kids/adult side (a block
+       changes sides at most once, when one side has only repeats left)
      - Keep the third this channel has gone longest without (its history is 30 days of saved blocks)
      - Weighted pick by genre variety and relevance (`services/relevance.ts`: rating, favorites, viewing history)
      - Series continue after the last episode aired, in runs of 2-5

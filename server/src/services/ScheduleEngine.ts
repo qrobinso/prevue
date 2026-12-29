@@ -106,6 +106,8 @@ interface Title {
   nextIndex: number;   // Episode to continue with
 }
 
+const isRested = (title: Title, nowMs: number) => nowMs - title.lastAiredMs >= REPEAT_GAP_MS;
+
 function sortNowPlayingLast<T extends { preset_id: string | null }>(channels: T[]): T[] {
   return [
     ...channels.filter(c => c.preset_id !== NOW_PLAYING_PRESET_ID),
@@ -380,22 +382,41 @@ export class ScheduleEngine {
     const hasMovies = titles.some(t => !t.isSeries);
     const relevanceOf = buildRelevance(this.db, this.provider, blockStart);
     const recentGenres: string[][] = [];
-    // Kids and adult content never mix within a block, so start with a side that can fill it
-    let bucket = this.pickBucket(titles, blockEndMs - nowMs, rng);
-    let lastWasMovie = false;
+
+    // Kids and adult content air in one stretch each: a block starts on either side, in proportion
+    // to its titles, and changes sides at most once, when that side has nothing left but repeats.
+    const kept = programs.flatMap(p => (p.type === 'program' && this.provider.getItem(p.media_item_id)) || []);
+    const bucketOf = (item: MediaItem) =>
+      titles.find(t => t.key === titleKey(item))?.bucket ?? getRatingBucket(item.OfficialRating);
+    const lastKept = kept.at(-1);
+    let bucket: Title['bucket'] = rng() < titles.filter(t => t.bucket === 'kids').length / titles.length ? 'kids' : 'adult';
+    if (lastKept) bucket = bucketOf(lastKept);
+    let canSwitch = new Set(kept.map(bucketOf)).size < 2;
+    let lastWasMovie = lastKept?.Type === 'Movie';
+
+    // Trimming removes the filler that lined the next program up
+    if (snap15 && programs.length > 0) fillUntil(Math.min(snapForwardTo15Min(new Date(nowMs)).getTime(), blockEndMs));
 
     while (blockEndMs - nowMs >= MIN_PROGRAM_SLOT_MS) {
       await new Promise(resolve => setImmediate(resolve)); // Let API requests through
 
+      const hasFresh = (side: Title['bucket']) => titles.some(t => t.bucket === side && isRested(t, nowMs));
+      const otherSide = bucket === 'kids' ? 'adult' : 'kids';
+      if (canSwitch && !hasFresh(bucket) && hasFresh(otherSide)) {
+        bucket = otherSide;
+        canSwitch = false;
+      }
+
       // A movie on a mixed channel is always followed by a series
       const wantSeries = hasSeries && (!hasMovies || lastWasMovie || rng() < EPISODE_RUN_CHANCE);
       const picked = this.pickTitle(titles, {
-        nowMs, blockEndMs, wantSeries, bucket, recentGenres, tracker, channelId: channel.id, rng,
+        nowMs, blockEndMs, wantSeries, bucket, canSwitch, recentGenres, tracker, channelId: channel.id, rng,
         relevanceOf: rng() < DISCOVERY_CHANCE || shuffleMode ? () => 1 : relevanceOf,
       });
       if (!picked) break;
 
       const { title, allowOverlap } = picked;
+      if (title.bucket !== bucket) canSwitch = false;
       bucket = title.bucket;
       lastWasMovie = !title.isSeries;
       const runLength = !title.isSeries || anthologyMode || shuffleMode ? 1 : Math.min(
@@ -463,19 +484,6 @@ export class ScheduleEngine {
     });
   }
 
-  /** Choose kids or adult for a block, in proportion to their titles, skipping a side too small to fill it. */
-  private pickBucket(titles: Title[], remainingMs: number, rng: () => number): Title['bucket'] {
-    const kids = titles.filter(t => t.bucket === 'kids');
-    const adult = titles.filter(t => t.bucket === 'adult');
-    const duration = (side: Title[]) => side.reduce(
-      (sum, t) => sum + t.items.reduce((s, i) => s + this.provider.getItemDurationMs(i), 0), 0
-    );
-    const kidsMs = duration(kids);
-    const adultMs = duration(adult);
-    if (Math.min(kidsMs, adultMs) < remainingMs) return kidsMs > adultMs ? 'kids' : 'adult';
-    return rng() < kids.length / titles.length ? 'kids' : 'adult';
-  }
-
   /** Index of the next item of a title that fits before the block ends, or -1. */
   private nextPlayable(
     title: Title, nowMs: number, blockEndMs: number, tracker: GlobalScheduleTracker, allowOverlap: boolean,
@@ -494,13 +502,14 @@ export class ScheduleEngine {
    * Rules are dropped one at a time, least important first, because any program beats dead air.
    */
   private pickTitle(titles: Title[], slot: {
-    nowMs: number; blockEndMs: number; wantSeries: boolean; bucket: Title['bucket'];
+    nowMs: number; blockEndMs: number; wantSeries: boolean; bucket: Title['bucket']; canSwitch: boolean;
     recentGenres: string[][]; tracker: GlobalScheduleTracker; channelId: number; rng: () => number;
     relevanceOf: (item: MediaItem) => number;
   }): { title: Title; allowOverlap: boolean } | null {
     const { nowMs, blockEndMs, tracker, rng } = slot;
     const sameSide = (t: Title) => t.bucket === slot.bucket;
-    const rested = (t: Title) => nowMs - t.lastAiredMs >= REPEAT_GAP_MS;
+    const allowedSide = (t: Title) => sameSide(t) || slot.canSwitch;
+    const rested = (t: Title) => isRested(t, nowMs);
     // Repeat a movie only once everything else has aired, not because it happens to fit the time left
     const nothingRested = !titles.some(t => sameSide(t) && rested(t));
     const due = (t: Title) => rested(t) || nothingRested;
@@ -512,8 +521,8 @@ export class ScheduleEngine {
       { accepts: t => sameSide(t) && slot.wantSeries && t.isSeries },
       { accepts: t => sameSide(t) && rested(t) },
       { accepts: t => sameSide(t) && due(t) },
-      { accepts: due },
-      { accepts: due, allowOverlap: true },
+      { accepts: t => allowedSide(t) && due(t) },
+      { accepts: t => allowedSide(t) && due(t), allowOverlap: true },
     ];
 
     for (const { accepts, allowOverlap = false } of rungs) {

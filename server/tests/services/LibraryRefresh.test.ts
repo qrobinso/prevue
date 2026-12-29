@@ -3,7 +3,8 @@ import type Database from 'better-sqlite3';
 import { createTestDb, createMockMovie, createMockEpisodeSeries } from '../helpers/setup.js';
 import { ChannelManager } from '../../src/services/ChannelManager.js';
 import { ScheduleEngine } from '../../src/services/ScheduleEngine.js';
-import { buildIdRemap, syncAndRefresh } from '../../src/services/LibraryRefresh.js';
+import { buildIdRemap, exclusive, syncAndRefresh } from '../../src/services/LibraryRefresh.js';
+import { CHANNEL_PRESETS } from '../../src/data/channelPresets.js';
 import * as queries from '../../src/db/queries.js';
 import type { MediaItem } from '../../src/types/index.js';
 
@@ -20,6 +21,7 @@ describe('LibraryRefresh', () => {
   let incoming: MediaItem[];
   let collections: { id: string; name: string; items: MediaItem[] }[];
   let services: any;
+
   let manager: ChannelManager;
 
   beforeEach(() => {
@@ -98,14 +100,84 @@ describe('LibraryRefresh', () => {
     expect(onAir(before[0].id).thumbnail_url).toMatch(/^\/api\/images\/new-/);
   });
 
-  it.each([
-    ['is empty', () => []],
-    ['shrank by more than half', () => movies(4)],
-  ])('changes nothing when the synced library %s', async (_, next) => {
+  it('fails and changes nothing when the synced library is empty', async () => {
     const before = await start(movies(10), ['auto-genres']);
-    incoming = next();
-    expect(await syncAndRefresh(services)).toEqual({ changed: false });
+    incoming = [];
+    await expect(syncAndRefresh(services)).rejects.toThrow('no items');
     expect(queries.getAllChannels(db)).toEqual(before);
+  });
+
+  it('changes nothing when refreshed right after generating, for every preset', async () => {
+    const show = (id: string, year: number, extra = {}) =>
+      createMockEpisodeSeries(id, id, 10, 'Comedy').map(e => ({ ...e, ProductionYear: year, ...extra }));
+    const by = (Name: string) => ({ People: ['Director', 'Actor', 'Composer'].map(Type => ({ Name, Type })), Studios: [{ Name }] });
+    const people = [
+      ...movies(30).map((m, i) => ({ ...m, ProductionYear: 1994, Genres: ['Action', ['Drama', 'Crime', 'War'][i % 3], 'Heist', 'Epic'], ...by('Big') })),
+      ...show('a', 1995, by('Big')), ...show('b', 1955, by('Small')), ...show('c', 1965, by('Tiny')), ...show('d', 1975, by('Mini')),
+      ...movies(5, 'fifties').map(m => ({ ...m, ProductionYear: 1955, ...by('Small') })),
+      ...movies(5, 'sixties').map(m => ({ ...m, ProductionYear: 1965, ...by('Tiny') })),
+    ];
+    collections = [
+      { id: 'c1', name: 'Big', items: people.slice(0, 40) },
+      { id: 'c2', name: 'S1', items: [...people.slice(0, 2), ...show('b', 1955)] },
+      { id: 'c3', name: 'S2', items: [...people.slice(2, 4), ...show('c', 1965)] },
+    ];
+    let merged = 0;
+    for (const separate of [true, false]) {
+      queries.setSetting(db, 'separate_content_types', separate);
+      for (const preset of CHANNEL_PRESETS) {
+        const channels = await start(people, [preset.id]);
+        merged += channels.filter(c => c.filter?.mergedFrom).length;
+        expect(await manager.refreshContents(), `${preset.id} ${separate}`).toBe(0);
+      }
+    }
+    expect(merged).toBeGreaterThan(2);
+  });
+
+  it('matches IDs even when old items vanish one sync before their replacements appear', async () => {
+    await start(movies(10), ['auto-genres']);
+    const custom = manager.createCustomChannel('Mine', ['old-Action-8', 'old-Action-9']);
+    incoming = movies(8);
+    await syncAndRefresh(services);
+    incoming = [...movies(8), ...movies(10, 'new').slice(8)];
+    await syncAndRefresh(services);
+    expect(queries.getChannelById(db, custom.id)!.item_ids).toEqual(['new-Action-8', 'new-Action-9']);
+  });
+
+  it('does not repoint a channel at an overlapping collection when its own is missing', async () => {
+    const items = movies(20);
+    collections = [{ id: 'mcu', name: 'MCU', items: items.slice(0, 8) }, { id: 'marvel', name: 'Marvel', items }];
+    const [mcu] = await start(items, ['auto-collections']);
+    collections = collections.slice(1);
+    incoming = items;
+    await syncAndRefresh(services);
+    expect(queries.getChannelById(db, mcu.id)).toEqual(mcu);
+  });
+
+  it('regenerating carries a legacy genre channel over', async () => {
+    library = movies(10);
+    const legacy = queries.createChannel(db, { name: 'My Action', type: 'auto', genre: 'Action', item_ids: ['old-Action-1'] });
+    await manager.generateChannelsFromPresets(['auto-genres']);
+    expect(queries.getAllChannels(db)).toMatchObject([
+      { id: legacy.id, name: 'My Action', type: 'preset', preset_id: 'auto-genres:action-movies' },
+    ]);
+  });
+
+  it('regenerates from saved presets, falling back to genres when none still exist', async () => {
+    library = movies(10);
+    queries.setSetting(db, 'selected_presets', ['award-winners']);
+    expect((await manager.regenerate()).map(c => c.name)).toEqual(['Action Movies']);
+    queries.setSetting(db, 'selected_presets', ['auto-eras']);
+    expect((await manager.regenerate()).every(c => c.preset_id!.startsWith('auto-eras'))).toBe(true);
+  });
+
+  it('runs one job at a time, even after a failure', async () => {
+    const order: string[] = [];
+    const failing = exclusive(async () => { await Promise.resolve(); order.push('a'); throw new Error('x'); });
+    const next = exclusive(async () => { order.push('b'); });
+    await expect(failing).rejects.toThrow('x');
+    await next;
+    expect(order).toEqual(['a', 'b']);
   });
 
   it('replaces missing upcoming programs without touching what is on air', async () => {

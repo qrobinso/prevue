@@ -192,6 +192,14 @@ A 7-day simulation on a copy of the real library, in memory, must show:
 - Share of movies aired differing by less than 20 points between the runtime bands under 140 minutes and over it.
 - At least 40 of the 44 eligible fantasy movies on the Fantasy channel.
 
+## Changes after review
+
+- A block starts on the kids or adult side in proportion to its titles and changes sides at most once, when only
+  repeats are left. Never mixing them would have kept small sides off the air for good.
+- A movie repeats within 24 hours only when nothing else is left; a short gap before the block ends gets filler.
+- A sync that loses more than half the library is refused until a second sync finds the same.
+- "Not Rated" Plex episodes inherit the show's rating, as on Jellyfin.
+
 ## Rollout
 
 Four reviewable changes: the one pipeline, with today's rules, proven to produce the same channels; refresh and

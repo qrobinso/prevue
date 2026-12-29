@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createTestDb } from '../helpers/setup.js';
+import * as queries from '../../src/db/queries.js';
 import { JellyfinClient } from '../../src/services/JellyfinClient.js';
 
 const getItemsMock = vi.fn();
@@ -230,5 +231,22 @@ describe('JellyfinClient library sync', () => {
     expect(client.getItem('unrated')!.OfficialRating).toBe('TV-MA');
     expect(client.getItem('own')).toMatchObject({ OfficialRating: 'TV-14', Genres: ['Comedy'], CommunityRating: 6 });
     expect(client.getItem('orphan')!.OfficialRating).toBeUndefined();
+  });
+
+  it('keeps the old library when most of it is missing, until a second sync agrees', async () => {
+    const client = createClient();
+    vi.spyOn(queries, 'countCachedLibrary').mockReturnValue(10);
+    let count = 10;
+    vi.spyOn(client as any, 'fetchItems').mockImplementation(async (type: any) => (type === 'Movie' ? makeItems(count, 'm') : []));
+    await client.syncLibrary();
+    count = 4;
+    await expect(client.syncLibrary()).rejects.toThrow('10 to 4');
+    expect(client.getLibraryItems()).toHaveLength(10);
+    count = 0;
+    await expect(client.syncLibrary()).rejects.toThrow('10 to 0');
+    await expect(client.syncLibrary()).rejects.toThrow('10 to 0');
+    count = 4;
+    await expect(client.syncLibrary()).rejects.toThrow('10 to 4');
+    expect(await client.syncLibrary()).toHaveLength(4);
   });
 });

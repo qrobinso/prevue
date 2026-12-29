@@ -10,6 +10,9 @@ const minutes = (n: number) => n * 60 * 10_000_000;
 const movies = (count: number, length = 100, extra: Partial<MediaItem> = {}) => Array.from({ length: count }, (_, i) =>
   createMockMovie({ Id: `m${extra.OfficialRating ?? ''}${i}`, RunTimeTicks: minutes(length + i), ...extra }));
 
+const switches = (items: MediaItem[]) =>
+  items.slice(1).filter((item, i) => item.OfficialRating !== items[i].OfficialRating).length;
+
 describe('picker', () => {
   let db: Database.Database;
   beforeEach(() => { db = createTestDb(); });
@@ -30,7 +33,7 @@ describe('picker', () => {
     }
     const byId = new Map(items.map(i => [i.Id, i]));
     const aired = blocks.map(b => b.filter(p => p.type === 'program').map(p => byId.get(p.media_item_id)!));
-    return { blocks, aired, all: aired.flat() };
+    return { engine, channel, blocks, aired, all: aired.flat() };
   }
 
   it('airs nearly everything before long and never repeats a movie within a day', async () => {
@@ -80,9 +83,27 @@ describe('picker', () => {
     expect(pairs).toBeLessThanOrEqual(1);
   });
 
-  it('keeps kids and adult content in separate blocks', async () => {
-    const { aired } = await air([...movies(20, 100, { OfficialRating: 'G' }), ...movies(20, 100, { OfficialRating: 'R' })], 6);
-    for (const block of aired) expect(new Set(block.map(i => i.OfficialRating)).size).toBe(1);
+  it('airs a small kids side too, in one stretch per block', async () => {
+    const { aired, all } = await air([...movies(10, 100, { OfficialRating: 'G' }), ...movies(34, 100, { OfficialRating: 'R' })], 28);
+    for (const block of aired) expect(switches(block)).toBeLessThanOrEqual(1);
+    expect(new Set(all.filter(i => i.OfficialRating === 'G').map(i => i.Id)).size).toBe(10);
+  });
+
+  it('continues a trimmed block on the same side and on the quarter hour', async () => {
+    queries.setSetting(db, 'schedule_alignment', '15min');
+    const items = [...movies(20, 100, { OfficialRating: 'G' }), ...movies(20, 100, { OfficialRating: 'R' })];
+    for (let hour = 1; hour < 20; hour++) {
+      db = createTestDb();
+      queries.setSetting(db, 'schedule_alignment', '15min');
+      const { engine, channel, blocks } = await air(items, 1);
+      const now = new Date(Date.parse(blocks[0][0].start_time) + hour * 3600_000);
+      engine.trimUpcoming(channel, now, () => true);
+      const { programs } = await engine.generateBlock(channel, new Date(blocks[0][0].start_time));
+      const played = programs.filter(p => p.type === 'program');
+      expect(switches(played.map(p => items.find(i => i.Id === p.media_item_id)!))).toBeLessThanOrEqual(1);
+      for (const p of played) expect(Date.parse(p.start_time) % (15 * 60_000)).toBe(0);
+      programs.slice(1).forEach((p, i) => expect(p.start_time).toBe(programs[i].end_time));
+    }
   });
 
   it('works with a single movie and with one short series', async () => {

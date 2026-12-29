@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { ChannelParsed, ChannelFilter, ChannelPreset, MediaItem } from '../types/index.js';
 import type { MediaProvider } from './MediaProvider.js';
 import { ScheduleEngine } from './ScheduleEngine.js';
-import { groupLibrary, isEligible, limitGenreOverlap, shapeGroups } from './channelBuilder.js';
+import { groupLibrary, isEligible, itemsByKey, limitGenreOverlap, shapeGroups } from './channelBuilder.js';
 import type { ChannelDraft, ChannelGroup, GlobalFilters } from './channelBuilder.js';
 import { CHANNEL_PRESETS, PRESET_CATEGORIES, getPresetById, NOW_PLAYING_PRESET_ID } from '../data/channelPresets.js';
 import * as queries from '../db/queries.js';
@@ -12,7 +12,7 @@ const MAX_CHANNELS = 200;
 type ProgressCallback = (progress: { step: string; message: string; current?: number; total?: number }) => void;
 
 /** Stable identity of a generated channel. Channels made before presets existed only have a genre. */
-function channelKey(channel: ChannelParsed): string | null {
+function channelKey(channel: Pick<ChannelParsed, 'preset_id' | 'genre'>): string | null {
   return channel.preset_id ?? (channel.genre && `auto-genres:${channel.genre.toLowerCase().replace(/\s+/g, '-')}`);
 }
 
@@ -22,11 +22,15 @@ function presetOf(channel: ChannelParsed): ChannelPreset | undefined {
 }
 
 /** The key of the group behind a channel: its own key, minus the suffix added by the movie/TV split. */
-function groupKey(preset: ChannelPreset, channel: ChannelParsed): string {
+function groupKey(preset: ChannelPreset, channel: Pick<ChannelParsed, 'preset_id' | 'genre' | 'filter'>): string {
   const key = channelKey(channel) ?? '';
   const presetIsMixed = preset.filter.includeMovies !== false && preset.filter.includeEpisodes !== false;
   const isHalf = channel.filter?.includeMovies === false || channel.filter?.includeEpisodes === false;
   return presetIsMixed && isHalf ? key.replace(/-(movies|tv)$/, '') : key;
+}
+
+function isIncluded({ filter }: ChannelParsed, item: MediaItem): boolean {
+  return item.Type === 'Movie' ? filter?.includeMovies !== false : filter?.includeEpisodes !== false;
 }
 
 function sameItems(a: string[], b: string[]): boolean {
@@ -126,13 +130,19 @@ export class ChannelManager {
     const existing = before.filter(c => c.type !== 'custom');
     const created = drafts.map(draft => {
       // Copies share a key, so each takes the next one in lineup order
-      const matchIndex = existing.findIndex(c => channelKey(c) === draft.preset_id);
+      let matchIndex = existing.findIndex(c => channelKey(c) === draft.preset_id);
+      if (matchIndex === -1) {
+        // Channels from before the movie/TV split carry over to the first half
+        const preset = getPresetById(draft.preset_id.split(':')[0]);
+        const whole = preset && groupKey(preset, { ...draft, genre: null });
+        matchIndex = existing.findIndex(c => !c.preset_id && channelKey(c) === whole);
+      }
       if (matchIndex === -1) return queries.createChannel(this.db, { ...draft, type: 'preset' });
       const [match] = existing.splice(matchIndex, 1);
       const { item_ids, filter, preset_id } = draft;
       const itemIds = new Set(item_ids);
       this.scheduleEngine.trimUpcoming(match, now, p => itemIds.has(p.media_item_id));
-      return queries.updateChannel(this.db, match.id, { item_ids, filter, preset_id })!;
+      return queries.updateChannel(this.db, match.id, { item_ids, filter, preset_id, type: 'preset' })!;
     });
     for (const channel of existing) queries.deleteChannel(this.db, channel.id);
 
@@ -167,34 +177,39 @@ export class ChannelManager {
       byPreset.set(preset, [...(byPreset.get(preset) ?? []), channel]);
     }
 
+    const inUse = new Set([...byPreset].flatMap(([preset, channels]) => channels.map(c => groupKey(preset, c))));
+
     let changed = 0;
     for (const [preset, channels] of byPreset) {
       const groups = preset.isDynamic
         ? await groupLibrary(preset, eligible, this.provider, true)
         : [{ key: preset.id, name: preset.name, filter: preset.filter, items: this.filterItemsByChannelFilter(eligible, preset.filter) }];
 
+      const contentsOf = itemsByKey(groups);
+
       // Copies of a channel share contents, so work per key
       let contents = [...new Map(channels.map(c => [channelKey(c), c])).values()].map(channel => {
         const keys = channel.filter?.mergedFrom ?? [groupKey(preset, channel)];
-        let found = groups.filter(g => keys.includes(g.key));
+        let found = keys.flatMap(key => contentsOf.get(key) ?? []);
+        let missing = !keys.every(key => contentsOf.has(key));
         let preset_id = channel.preset_id;
         let filter = channel.filter;
-        if (found.length === 0 && (preset.dynamicType === 'collections' || preset.dynamicType === 'playlists')) {
-          // The server may have reissued the collection's own ID
+        if (missing && keys.length === 1 && (preset.dynamicType === 'collections' || preset.dynamicType === 'playlists')) {
+          // The server may have reissued the collection's own ID. It must be a close match both ways:
+          // a request that failed once looks the same, and a bigger collection may contain this one.
           const current = new Set(channel.item_ids);
-          const overlap = (g: ChannelGroup) => g.items.filter(i => current.has(i.Id)).length;
-          const best = [...groups].sort((a, b) => overlap(b) - overlap(a))[0];
-          if (best && overlap(best) > 0 && overlap(best) >= current.size / 2) {
-            found = [best];
+          const ofSameType = (g: ChannelGroup) => g.items.filter(i => isIncluded(channel, i));
+          const overlap = (g: ChannelGroup) => ofSameType(g).filter(i => current.has(i.Id)).length;
+          const best = groups.filter(g => !inUse.has(g.key)).sort((a, b) => overlap(b) - overlap(a))[0];
+          if (best && overlap(best) > 0 && overlap(best) * 2 >= Math.max(current.size, ofSameType(best).length)) {
+            found = best.items;
+            missing = false;
             preset_id = best.key + (channel.preset_id?.slice(keys[0].length) ?? '');
             filter = { ...channel.filter, ...best.filter, includeMovies: channel.filter?.includeMovies, includeEpisodes: channel.filter?.includeEpisodes };
           }
         }
-        const items = [...new Map(found.flatMap(g => g.items).map(i => [i.Id, i])).values()].filter(i =>
-          i.Type === 'Movie' ? channel.filter?.includeMovies !== false : channel.filter?.includeEpisodes !== false
-        );
+        const items = [...new Map(found.map(i => [i.Id, i])).values()].filter(i => isIncluded(channel, i));
         // Without its group (say, a deleted collection) a channel keeps what still exists
-        const missing = found.length < keys.length;
         return { key: channelKey(channel), preset_id, filter, items, missing };
       });
       if (preset.dynamicType === 'genres') contents = limitGenreOverlap(contents);
@@ -209,6 +224,12 @@ export class ChannelManager {
       }
     }
     return changed;
+  }
+
+  /** Generate from the saved presets, or the default lineup when none are saved or still exist. */
+  async regenerate(): Promise<ChannelParsed[]> {
+    const saved = (queries.getSetting(this.db, 'selected_presets') ?? []) as string[];
+    return saved.some(id => getPresetById(id)) ? this.generateChannelsFromPresets(saved) : this.autoGenerateChannels();
   }
 
   /** Default lineup for a server with no preset selection. */

@@ -58,7 +58,7 @@ describe('merging', () => {
     ]);
     expect(names(channels)).toEqual(['90s Channel Movies', 'Classics Movies']);
     expect(channels[1].items).toHaveLength(9);
-    expect(channels[1].filter.mergedFrom).toEqual(['auto-eras:1950s', 'auto-eras:1960s']);
+    expect(channels[1].filter.mergedFrom).toEqual(['auto-eras:1950s-movies', 'auto-eras:1960s-movies']);
   });
 
   it('pools small collections and directors', async () => {
