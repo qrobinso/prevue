@@ -21,7 +21,7 @@ import { isIOS, isMobile, isPhone } from '../../utils/platform';
 import {
   getVideoElement, reparentVideo, getSharedHls, setSharedHls,
   setSharedItemId, setSharedOwner,
-  isStreamActive, destroySharedStream, reconfigureBuffers,
+  isStreamActive, isPlayingStream, destroySharedStream, reconfigureBuffers,
 } from '../../services/sharedVideo';
 import InterstitialScreen from '../Player/InterstitialScreen';
 import PromoOverlay from '../Player/PromoOverlay';
@@ -586,6 +586,9 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
       if (prefetchPromise) {
         prefetchPromise.then((info) => {
           if (info && info.stream_url && info.program?.media_item_id) {
+            // Still on screen: the player took it over, or only the video fit changed.
+            // Stopping it here makes the media server restart mid-stream and freezes playback.
+            if (isPlayingStream(info.stream_url)) return;
             // Extract playSessionId from stream URL so we only stop THIS specific
             // session, not a newer one created by the Player for the same item.
             const psMatch = info.stream_url.match(/[?&]playSessionId=([^&]+)/);

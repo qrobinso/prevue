@@ -86,6 +86,13 @@ export function isStreamActive(itemId?: string | null): boolean {
   return true;
 }
 
+/** Is this exact stream URL (i.e. this play session) loaded in the shared video right now? */
+export function isPlayingStream(streamUrl: string): boolean {
+  // Native HLS (Safari) has no hls.js instance; the URL is on the element itself.
+  const loadedUrl = hlsInstance?.url ?? getVideoElement().src;
+  return loadedUrl === new URL(streamUrl, window.location.href).href;
+}
+
 /**
  * Reconfigure HLS buffer limits at runtime without destroying the instance.
  * Used when transitioning from preview (small buffers) to player (large buffers).
