@@ -4,6 +4,7 @@ import * as queries from '../db/queries.js';
 import type { MediaProvider } from '../services/MediaProvider.js';
 import type { ChannelManager } from '../services/ChannelManager.js';
 import type { ScheduleEngine } from '../services/ScheduleEngine.js';
+import { syncAndRefresh } from '../services/LibraryRefresh.js';
 import { broadcast } from '../websocket/index.js';
 import { validateExternalUrl } from '../utils/urlValidation.js';
 import { JellyfinClient } from '../services/JellyfinClient.js';
@@ -374,7 +375,7 @@ serverRoutes.post('/:id/activate', async (req: Request, res: Response) => {
 // POST /api/servers/:id/resync - Re-sync active server library and refresh schedules
 serverRoutes.post('/:id/resync', async (req: Request, res: Response) => {
   try {
-    const { db, mediaProvider, scheduleEngine, wss } = req.app.locals;
+    const { db, mediaProvider, channelManager, scheduleEngine, wss } = req.app.locals;
     const id = parseInt(req.params.id as string, 10);
     if (Number.isNaN(id) || id < 1) { res.status(400).json({ error: 'Invalid server id' }); return; }
 
@@ -402,16 +403,12 @@ serverRoutes.post('/:id/resync', async (req: Request, res: Response) => {
       payload: { step: 'syncing', message: 'Re-syncing library from Jellyfin...' },
     });
 
-    await provider.syncLibrary((message) => {
+    const { changed } = await syncAndRefresh({ db, provider, channelManager, scheduleEngine }, (message) => {
       broadcast(wss, { type: 'generation:progress', payload: { step: 'syncing', message } });
     });
-    queries.setSetting(db, 'last_library_sync', new Date().toISOString());
-
-    broadcast(wss, {
-      type: 'generation:progress',
-      payload: { step: 'scheduling', message: 'Refreshing schedules...' },
-    });
-    await (scheduleEngine as ScheduleEngine).generateAllSchedules();
+    if (changed) {
+      broadcast(wss, { type: 'channels:regenerated', payload: { count: queries.getAllChannels(db).length } });
+    }
 
     broadcast(wss, {
       type: 'generation:progress',

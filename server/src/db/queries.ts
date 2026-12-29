@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import type { ServerConfig, Channel, ChannelParsed, ChannelFilter, ScheduleBlock, ScheduleBlockParsed, IconicScene, HiddenGem, Profile, ProfileParsed } from '../types/index.js';
+import type { ServerConfig, Channel, ChannelParsed, ChannelFilter, ScheduleBlock, ScheduleBlockParsed, ScheduleProgram, IconicScene, HiddenGem, Profile, ProfileParsed } from '../types/index.js';
 
 // ─── Servers ──────────────────────────────────────────────
 
@@ -155,13 +155,15 @@ export function createChannel(
 export function updateChannel(
   db: Database.Database,
   id: number,
-  data: Partial<Pick<ChannelParsed, 'name' | 'item_ids' | 'sort_order' | 'number'>>
+  data: Partial<Pick<ChannelParsed, 'name' | 'item_ids' | 'sort_order' | 'number' | 'preset_id' | 'filter'>>
 ): ChannelParsed | undefined {
   const fields: string[] = [];
   const values: unknown[] = [];
 
   if (data.name !== undefined) { fields.push('name = ?'); values.push(data.name); }
   if (data.item_ids !== undefined) { fields.push('item_ids = ?'); values.push(JSON.stringify(data.item_ids)); }
+  if (data.preset_id !== undefined) { fields.push('preset_id = ?'); values.push(data.preset_id); }
+  if (data.filter !== undefined) { fields.push('filter = ?'); values.push(data.filter && JSON.stringify(data.filter)); }
   if (data.sort_order !== undefined) { fields.push('sort_order = ?'); values.push(data.sort_order); }
   if (data.number !== undefined) { fields.push('number = ?'); values.push(data.number); }
 
@@ -177,16 +179,8 @@ export function deleteChannel(db: Database.Database, id: number): boolean {
   return result.changes > 0;
 }
 
-export function deleteAutoChannels(db: Database.Database): void {
-  db.prepare("DELETE FROM channels WHERE type = 'auto'").run();
-}
-
 export function deletePresetChannels(db: Database.Database): void {
   db.prepare("DELETE FROM channels WHERE type = 'preset'").run();
-}
-
-export function deleteAutoAndPresetChannels(db: Database.Database): void {
-  db.prepare("DELETE FROM channels WHERE type IN ('auto', 'preset')").run();
 }
 
 // ─── Channel Schedule Metadata ────────────────────────────
@@ -252,6 +246,14 @@ export function getCurrentAndNextBlocks(
   return rows.map(parseScheduleBlock);
 }
 
+/** Every block of a channel that has not finished airing. */
+export function getUnfinishedBlocks(db: Database.Database, channelId: number, now: string): ScheduleBlockParsed[] {
+  const rows = db.prepare(
+    'SELECT * FROM schedule_blocks WHERE channel_id = ? AND block_end > ? ORDER BY block_start'
+  ).all(channelId, now) as ScheduleBlock[];
+  return rows.map(parseScheduleBlock);
+}
+
 export function getAllCurrentBlocks(db: Database.Database, now: string): ScheduleBlockParsed[] {
   const rows = db.prepare(
     `SELECT * FROM schedule_blocks
@@ -280,6 +282,41 @@ export function upsertScheduleBlock(
   ).run(channelId, blockStart, blockEnd, JSON.stringify(programs), seed);
 
   return getScheduleBlock(db, channelId, blockStart)!;
+}
+
+export function deleteScheduleBlock(db: Database.Database, id: number): void {
+  db.prepare('DELETE FROM schedule_blocks WHERE id = ?').run(id);
+}
+
+/** Point channels and saved schedules at new item IDs after the media server reissued them. */
+export function remapItemIds(db: Database.Database, remap: Map<string, string>): void {
+  const renamed = (id: string) => remap.get(id) ?? id;
+  const renamedUrl = (url: string | null | undefined) =>
+    url && url.replace(/^(\/api\/images\/)([^/]+)/, (_, prefix: string, id: string) => prefix + renamed(id));
+
+  db.transaction(() => {
+    for (const channel of getAllChannels(db)) {
+      if (channel.item_ids.some(id => remap.has(id))) {
+        updateChannel(db, channel.id, { item_ids: channel.item_ids.map(renamed) });
+      }
+    }
+    const save = db.prepare('UPDATE schedule_blocks SET programs = ? WHERE id = ?');
+    // One block at a time: a month of schedules is too much to hold in memory at once
+    const blockIds = db.prepare('SELECT id FROM schedule_blocks').pluck().all() as number[];
+    const load = db.prepare('SELECT programs FROM schedule_blocks WHERE id = ?').pluck();
+    for (const id of blockIds) {
+      const programs = JSON.parse(load.get(id) as string) as ScheduleProgram[];
+      if (!programs.some(p => remap.has(p.media_item_id))) continue;
+      save.run(JSON.stringify(programs.map(p => ({
+        ...p,
+        media_item_id: renamed(p.media_item_id),
+        backdrop_url: renamedUrl(p.backdrop_url),
+        guide_url: renamedUrl(p.guide_url),
+        thumbnail_url: renamedUrl(p.thumbnail_url),
+        banner_url: renamedUrl(p.banner_url),
+      }))), id);
+    }
+  })();
 }
 
 export function deleteScheduleBlocksForChannel(db: Database.Database, channelId: number): void {

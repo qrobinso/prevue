@@ -3,7 +3,7 @@ import type Database from 'better-sqlite3';
 import { createTestDb, createMockMovieLibrary, createMockEpisodeSeries } from '../helpers/setup.js';
 import { ScheduleEngine } from '../../src/services/ScheduleEngine.js';
 import * as queries from '../../src/db/queries.js';
-import { getBlockEnd } from '../../src/utils/time.js';
+import { getBlockEnd, getBlockStart } from '../../src/utils/time.js';
 import type { MediaItem, ChannelParsed } from '../../src/types/index.js';
 
 /**
@@ -244,9 +244,9 @@ describe('ScheduleEngine', () => {
       const now = new Date('2026-02-11T10:00:00.000Z');
       await engine.ensureSchedule(channel, now);
 
-      // Should have blocks for 08:00 and 16:00
-      const block1 = queries.getScheduleBlock(db, channel.id, '2026-02-11T08:00:00.000Z');
-      const block2 = queries.getScheduleBlock(db, channel.id, '2026-02-11T16:00:00.000Z');
+      const current = getBlockStart(now);
+      const block1 = queries.getScheduleBlock(db, channel.id, current.toISOString());
+      const block2 = queries.getScheduleBlock(db, channel.id, getBlockEnd(current).toISOString());
       expect(block1).toBeDefined();
       expect(block2).toBeDefined();
     });
@@ -264,12 +264,13 @@ describe('ScheduleEngine', () => {
       const now = new Date('2026-02-11T10:00:00.000Z');
       await engine.ensureSchedule(channel, now);
 
-      const block1 = queries.getScheduleBlock(db, channel.id, '2026-02-11T08:00:00.000Z');
+      const block1 = queries.getScheduleBlock(db, channel.id, getBlockStart(now).toISOString());
       const createdAt1 = block1?.created_at;
 
       // Ensure again - should not change
       await engine.ensureSchedule(channel, now);
-      const block2 = queries.getScheduleBlock(db, channel.id, '2026-02-11T08:00:00.000Z');
+      const block2 = queries.getScheduleBlock(db, channel.id, getBlockStart(now).toISOString());
+      expect(createdAt1).toBeDefined();
       expect(block2?.created_at).toBe(createdAt1);
     });
   });
@@ -289,7 +290,7 @@ describe('ScheduleEngine', () => {
       await engine.generateBlock(channel, blockStart);
 
       // Regenerate
-      engine.regenerateForChannel(channel.id);
+      await engine.regenerateForChannel(channel.id);
 
       // Should still have schedule blocks (freshly generated)
       const blocks = queries.getCurrentAndNextBlocks(db, channel.id, new Date().toISOString());

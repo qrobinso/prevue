@@ -111,17 +111,6 @@ describe('database queries', () => {
       expect(queries.deleteChannel(db, ch.id)).toBe(true);
       expect(queries.getChannelById(db, ch.id)).toBeUndefined();
     });
-
-    it('should delete only auto channels', () => {
-      queries.createChannel(db, { name: 'Auto1', type: 'auto', item_ids: [] });
-      queries.createChannel(db, { name: 'Custom1', type: 'custom', item_ids: [] });
-      queries.createChannel(db, { name: 'Auto2', type: 'auto', item_ids: [] });
-
-      queries.deleteAutoChannels(db);
-      const remaining = queries.getAllChannels(db);
-      expect(remaining).toHaveLength(1);
-      expect(remaining[0].name).toBe('Custom1');
-    });
   });
 
   // ─── Schedule Blocks ────────────────────────────────

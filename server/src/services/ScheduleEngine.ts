@@ -314,21 +314,47 @@ export class ScheduleEngine {
     // Build tracker if not provided (for single-channel regeneration)
     const globalTracker = tracker || this.buildGlobalTracker(currentBlockStart, blockEnd);
 
-    // Generate current block if missing
-    const currentBlock = queries.getScheduleBlock(
-      this.db, channel.id, currentBlockStart.toISOString()
-    );
-    if (!currentBlock) {
-      await this.generateBlock(channel, currentBlockStart, globalTracker);
+    for (const blockStart of [currentBlockStart, nextBlockStart]) {
+      if (!this.hasFullBlock(channel.id, blockStart)) {
+        await this.generateBlock(channel, blockStart, globalTracker);
+      }
     }
+  }
 
-    // Generate next block if missing
-    const nextBlock = queries.getScheduleBlock(
-      this.db, channel.id, nextBlockStart.toISOString()
-    );
-    if (!nextBlock) {
-      await this.generateBlock(channel, nextBlockStart, globalTracker);
+  /** False when a block is missing, or was cut short and still needs its remaining programs. */
+  private hasFullBlock(channelId: number, blockStart: Date): boolean {
+    const block = queries.getScheduleBlock(this.db, channelId, blockStart.toISOString());
+    const last = block?.programs.at(-1);
+    return !!block && !!last && last.end_time >= block.block_end;
+  }
+
+  /**
+   * Remove everything on a channel that has not aired yet, so it can be generated again.
+   * The program on air stays, as long as `keepOnAir` accepts it.
+   */
+  trimUpcoming(channel: ChannelParsed, now: Date, keepOnAir: (program: ScheduleProgram) => boolean): void {
+    const nowIso = now.toISOString();
+    for (const block of queries.getUnfinishedBlocks(this.db, channel.id, nowIso)) {
+      const kept = channel.preset_id === NOW_PLAYING_PRESET_ID ? [] : block.programs.filter(p =>
+        p.end_time <= nowIso || (p.start_time <= nowIso && (p.type === 'interstitial' || keepOnAir(p)))
+      );
+      if (kept.length === 0) queries.deleteScheduleBlock(this.db, block.id);
+      else queries.upsertScheduleBlock(this.db, channel.id, block.block_start, block.block_end, kept, block.seed);
     }
+  }
+
+  /** Rebuild whatever is still due to air an item the library no longer has. Returns the channels repaired. */
+  async repairSchedules(now: Date = new Date()): Promise<number> {
+    const exists = (p: ScheduleProgram) => this.provider.getItem(p.media_item_id) !== undefined;
+    const nowIso = now.toISOString();
+    const broken = queries.getAllChannels(this.db).filter(channel =>
+      queries.getUnfinishedBlocks(this.db, channel.id, nowIso).some(b =>
+        b.programs.some(p => p.end_time > nowIso && p.type !== 'interstitial' && !exists(p))
+      )
+    );
+    for (const channel of broken) this.trimUpcoming(channel, now, exists);
+    await this.extendSchedules();
+    return broken.length;
   }
 
   /**
@@ -391,8 +417,9 @@ export class ScheduleEngine {
       );
     }
 
-    const programs: ScheduleProgram[] = [];
-    let currentTime = new Date(blockStart);
+    // Continue a block that was cut short by trimUpcoming
+    const programs: ScheduleProgram[] = queries.getScheduleBlock(this.db, channel.id, blockStart.toISOString())?.programs ?? [];
+    let currentTime = new Date(programs.at(-1)?.end_time ?? blockStart);
     const blockEndMs = blockEnd.getTime();
     let lastItemId: string | null = null;
     let yieldCounter = 0; // Yield every N iterations to keep event loop responsive
@@ -954,10 +981,7 @@ export class ScheduleEngine {
       await this.ensureSchedule(channel, now, tracker);
 
       if (oneHourFromNow.getTime() >= currentBlockEnd.getTime()) {
-        const nextNextBlock = queries.getScheduleBlock(
-          this.db, channel.id, nextNextBlockStart.toISOString()
-        );
-        if (!nextNextBlock) {
+        if (!this.hasFullBlock(channel.id, nextNextBlockStart)) {
           await this.generateBlock(channel, nextNextBlockStart, tracker);
         }
       }
@@ -994,10 +1018,7 @@ export class ScheduleEngine {
     for (const channel of channels) {
       let blockStart = new Date(currentBlockStart);
       for (let i = 0; i < blocksNeeded; i++) {
-        const existing = queries.getScheduleBlock(
-          this.db, channel.id, blockStart.toISOString()
-        );
-        if (!existing) {
+        if (!this.hasFullBlock(channel.id, blockStart)) {
           await this.generateBlock(channel, blockStart, tracker);
           blocksCreated++;
         }
@@ -1047,15 +1068,14 @@ export class ScheduleEngine {
   }
 
   /**
-   * Regenerate schedule for a specific channel
+   * Regenerate what a channel has not aired yet
    */
-  regenerateForChannel(channelId: number): void {
-    queries.deleteScheduleBlocksForChannel(this.db, channelId);
+  async regenerateForChannel(channelId: number): Promise<void> {
     const channel = queries.getChannelById(this.db, channelId);
-    if (channel) {
-      const now = new Date();
-      this.ensureSchedule(channel, now);
-    }
+    if (!channel) return;
+    const now = new Date();
+    this.trimUpcoming(channel, now, p => channel.item_ids.includes(p.media_item_id));
+    await this.ensureSchedule(channel, now);
   }
 
   // ─── Helpers ──────────────────────────────────────────
