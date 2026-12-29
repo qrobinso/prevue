@@ -1160,11 +1160,13 @@ html[data-preview-bg="white"] .preview-video-container {
   display: flex;
   align-items: center;
   gap: 8px;
+  pointer-events: none;
 }
 
 .guide-header-actions > button,
 .guide-header-actions > .guide-ai-filter-pill {
   position: static;
+  pointer-events: auto;
 }
 
 /* AI channel filter button — appearance matches the other header buttons
@@ -1213,14 +1215,11 @@ html[data-preview-bg="white"] .preview-video-container {
   background: rgba(0, 229, 255, 0.18);
 }
 
-/* Fade guide buttons with the preview overlay when hidden */
-.guide-btn-hidden {
-}
-
-@media (max-width: 1023px) {
-  .guide-btn-hidden {
-    opacity: 0;
-  }
+/* Menu stays hidden until the video is tapped; taps fall through to the video.
+   Keyboard/remote focus also reveals it, so focus is never on an invisible button. */
+.guide-header-actions:not(:has(:focus-visible)) > .guide-btn-hidden {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .guide-search-btn {

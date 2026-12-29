@@ -414,7 +414,7 @@ export default function Guide({
   /** When set, show program info modal (future program click). */
   const [programInfoModal, setProgramInfoModal] = useState<{ channel: Channel; program: ScheduleProgram } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [overlayVisible, setOverlayVisible] = useState(true);
+  const [menuVisible, setMenuVisible] = useState(false);
 
   // Fullscreen support
   const guideRef = useRef<HTMLDivElement>(null);
@@ -756,7 +756,7 @@ export default function Guide({
       <div ref={headerRef} className="guide-header-actions">
         {aiFilter ? (
           <div
-            className={`guide-ai-filter-pill ${!overlayVisible ? 'guide-btn-hidden' : ''}`}
+            className={`guide-ai-filter-pill ${!menuVisible ? 'guide-btn-hidden' : ''}`}
             role="button"
             tabIndex={0}
             onClick={() => setAIModalOpen(true)}
@@ -776,7 +776,7 @@ export default function Guide({
           </div>
         ) : (
           <button
-            className={`guide-ai-filter-btn ${!overlayVisible ? 'guide-btn-hidden' : ''}`}
+            className={`guide-ai-filter-btn ${!menuVisible ? 'guide-btn-hidden' : ''}`}
             onClick={() => setAIModalOpen(true)}
             disabled={!aiAvailable}
             title={aiAvailable ? 'Ask AI to narrow channels' : 'Configure AI in Settings → AI to enable'}
@@ -786,7 +786,7 @@ export default function Guide({
           </button>
         )}
         <button
-          className={`guide-search-btn ${!overlayVisible ? 'guide-btn-hidden' : ''}`}
+          className={`guide-search-btn ${!menuVisible ? 'guide-btn-hidden' : ''}`}
           onClick={() => setSearchOpen(true)}
           title="Search channels"
           aria-label="Search channels"
@@ -794,7 +794,7 @@ export default function Guide({
           <MagnifyingGlass size={18} weight="bold" />
         </button>
         <button
-          className={`guide-filter-btn ${activeFilters.length > 0 ? 'guide-filter-btn-active' : ''} ${!overlayVisible ? 'guide-btn-hidden' : ''}`}
+          className={`guide-filter-btn ${activeFilters.length > 0 ? 'guide-filter-btn-active' : ''} ${!menuVisible ? 'guide-btn-hidden' : ''}`}
           onClick={() => setFilterOpen(true)}
           title={activeFilters.length > 0 ? `${activeFilters.length} filter${activeFilters.length > 1 ? 's' : ''} active` : 'Filter channels'}
           aria-label="Filter channels"
@@ -802,7 +802,7 @@ export default function Guide({
           <Funnel size={18} weight={activeFilters.length > 0 ? 'fill' : 'bold'} />
         </button>
         <button
-          className={`guide-fullscreen-btn ${!overlayVisible ? 'guide-btn-hidden' : ''}`}
+          className={`guide-fullscreen-btn ${!menuVisible ? 'guide-btn-hidden' : ''}`}
           onClick={toggleFullscreen}
           title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
           aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -810,7 +810,7 @@ export default function Guide({
           {isFullscreen ? <CornersIn size={18} weight="bold" /> : <FrameCorners size={18} weight="bold" />}
         </button>
         <button
-          className={`guide-profile-btn ${!overlayVisible ? 'guide-btn-hidden' : ''}`}
+          className={`guide-profile-btn ${!menuVisible ? 'guide-btn-hidden' : ''}`}
           onClick={() => navigate('/profile')}
           title="Profile"
           aria-label={activeProfile ? `Profile: ${activeProfile.name}` : 'Profile'}
@@ -822,7 +822,7 @@ export default function Guide({
           )}
         </button>
         <button
-          className={`guide-settings-btn ${!overlayVisible ? 'guide-btn-hidden' : ''}`}
+          className={`guide-settings-btn ${!menuVisible ? 'guide-btn-hidden' : ''}`}
           onClick={onOpenSettings}
           title="Settings"
           aria-label="Settings"
@@ -838,7 +838,7 @@ export default function Guide({
         onTune={handleEnter}
         guideHours={guideHours}
         previewStyle={previewStyle}
-        onOverlayVisibilityChange={setOverlayVisible}
+        onMenuVisibilityChange={setMenuVisible}
         scheduleByChannel={scheduleByChannel}
         channels={channels}
         onSelectChannel={handlePromoChannelSelect}

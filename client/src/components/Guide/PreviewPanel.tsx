@@ -52,7 +52,7 @@ interface PreviewPanelProps {
   onSwipeDown?: () => void;
   guideHours?: number;
   previewStyle?: 'modern' | 'classic-left' | 'classic-right';
-  onOverlayVisibilityChange?: (visible: boolean) => void;
+  onMenuVisibilityChange?: (visible: boolean) => void;
   scheduleByChannel?: Map<number, ScheduleProgram[]>;
   channels?: import('../../services/api').ChannelWithProgram[];
   /** Called when a "Starting Soon" promo is clicked — selects that channel in the guide */
@@ -70,7 +70,7 @@ const PREVIEW_BASE_SIZES = {
   time: 13,
 } as const;
 
-export default function PreviewPanel({ channel, program, currentTime, streamingPaused = false, onTune, onSwipeUp, onSwipeDown, guideHours = 4, previewStyle = 'modern', onOverlayVisibilityChange, scheduleByChannel, channels: allChannels, onSelectChannel }: PreviewPanelProps) {
+export default function PreviewPanel({ channel, program, currentTime, streamingPaused = false, onTune, onSwipeUp, onSwipeDown, guideHours = 4, previewStyle = 'modern', onMenuVisibilityChange, scheduleByChannel, channels: allChannels, onSelectChannel }: PreviewPanelProps) {
   const isIOSDevice = isIOS();
   const canRestoreAudioPrefs = () => {
     if (!isIOSDevice) return true;
@@ -127,6 +127,8 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
   const [catchUpTrigger, setCatchUpTrigger] = useState(false);
   const [retryCount, setRetryCount] = useState(0);
   const [overlayVisible, setOverlayVisible] = useState(true);
+  // Unlike the info overlay, the guide menu never appears on its own: only a tap shows it.
+  const [menuVisible, setMenuVisible] = useState(false);
 
   const [promoOverlayEnabled] = usePref('promo_overlay', true);
   const [startingSoonEnabled] = usePref('starting_soon', true);
@@ -143,14 +145,11 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
       .slice(0, 3);
   })();
 
-  // Notify parent when overlay visibility changes.
-  // On wide screens (≥768px) in classic mode, CSS forces the overlay always
-  // visible so we always report true.  On mobile where classic falls back to
-  // modern layout, we report the actual overlayVisible state.
-  const isClassicDesktop = isClassic && typeof window !== 'undefined' && window.matchMedia('(min-width: 768px)').matches;
+  // With nothing on air there is no video to tap, so keep the menu reachable.
+  const menuShown = !channel || !program || menuVisible;
   useEffect(() => {
-    onOverlayVisibilityChange?.(!channel || isClassicDesktop || overlayVisible);
-  }, [channel, overlayVisible, isClassicDesktop, onOverlayVisibilityChange]);
+    onMenuVisibilityChange?.(menuShown);
+  }, [menuShown, onMenuVisibilityChange]);
 
   const { volume, muted, setVolume, toggleMute } = useVolume();
   const mutedRef = useRef(muted);
@@ -758,6 +757,7 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
     overlayHideTimerRef.current = setTimeout(() => {
       overlayHideTimerRef.current = null;
       setOverlayVisible(false);
+      setMenuVisible(false);
     }, OVERLAY_VISIBLE_MS);
     return () => {
       if (overlayHideTimerRef.current) {
@@ -819,6 +819,7 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
     overlayHideTimerRef.current = setTimeout(() => {
       overlayHideTimerRef.current = null;
       setOverlayVisible(false);
+      setMenuVisible(false);
     }, OVERLAY_VISIBLE_MS);
   }, []);
 
@@ -862,20 +863,22 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
       }
       singleTapTimerRef.current = setTimeout(() => {
         singleTapTimerRef.current = null;
-        // Single tap: toggle overlay visibility
-        if (overlayVisible) {
+        // Single tap: toggle the menu, and the info overlay with it
+        if (menuVisible) {
           if (overlayHideTimerRef.current) {
             clearTimeout(overlayHideTimerRef.current);
             overlayHideTimerRef.current = null;
           }
           setOverlayVisible(false);
+          setMenuVisible(false);
         } else {
           setOverlayVisible(true);
+          setMenuVisible(true);
           scheduleOverlayHide();
         }
       }, DOUBLE_TAP_MS);
     },
-    [channel, program, overlayVisible, onTune, scheduleOverlayHide]
+    [channel, program, menuVisible, onTune, scheduleOverlayHide]
   );
 
   if (!channel) {
