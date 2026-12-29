@@ -13,6 +13,7 @@ import AIFilterModal from './AIFilterModal';
 import Ticker from './Ticker';
 import { SCROLL_SPEED_PRESETS, type PreviewStyle, type ScrollSpeedPreset } from '../Settings/DisplaySettings';
 import { usePref } from '../../hooks/usePref';
+import { useUiStyle } from '../../hooks/useApplyTheme';
 import { MagnifyingGlass, Funnel, FrameCorners, CornersIn, Sparkle, X, GearSix } from '@phosphor-icons/react';
 import { isIOSPWA } from '../../utils/platform';
 import {
@@ -57,6 +58,8 @@ export default function Guide({
   const [visibleChannels] = usePref('visible_channels', 5);
   const [guideHours] = usePref('guide_hours', 1);
   const [previewStyle] = usePref<PreviewStyle>('preview_style', 'modern');
+  const soft = useUiStyle()[0] === 'soft';
+  const visibleRowsRef = useRef(visibleChannels);
   const [focusedChannelIdx, setFocusedChannelIdx] = useState(0);
   const [focusedProgramIdx, setFocusedProgramIdx] = useState(0);
   const [previewTime, setPreviewTime] = useState(new Date());
@@ -211,6 +214,17 @@ export default function Guide({
     }
   }, [channels, scheduleByChannel, findCurrentProgramIdx, initialChannelId]);
 
+  // First load with no channel to return to: select what is airing now, not the
+  // schedule's first (long finished) program
+  const hasSelectedAiring = useRef(false);
+  useEffect(() => {
+    if (hasSelectedAiring.current || filteredChannels.length === 0 || scheduleByChannel.size === 0) return;
+    hasSelectedAiring.current = true;
+    if (initialChannelIdRef.current == null) {
+      setFocusedProgramIdx(findCurrentProgramIdx(filteredChannels[0].id));
+    }
+  }, [filteredChannels, scheduleByChannel, findCurrentProgramIdx]);
+
   // Clear one-time scroll target after grid has snapped (so normal auto-scroll/focus scroll takes over)
   useEffect(() => {
     if (scrollToChannelIdxOnce === null) return;
@@ -229,14 +243,14 @@ export default function Guide({
     const timer = setInterval(() => {
       setAutoScrollOffset(prev => {
         // Move by a full page of visible channels
-        const nextOffset = prev + visibleChannels;
+        const nextOffset = prev + visibleRowsRef.current;
         // If we'd go past the end, loop back to the start
         return nextOffset >= filteredChannels.length ? 0 : nextOffset;
       });
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [autoScrollEnabled, autoScrollPaused, autoScrollSpeed, filteredChannels.length, visibleChannels]);
+  }, [autoScrollEnabled, autoScrollPaused, autoScrollSpeed, filteredChannels.length]);
 
   // Keep auto-scroll offset in sync with user's position:
   // - While paused, follow the focused channel
@@ -444,6 +458,23 @@ export default function Guide({
       setFocusedProgramIdx(progIdx);
     }
   }, [pauseAutoScroll, filteredChannels, scheduleByChannel, focusedChannelIdx, focusedProgramIdx, currentAiringProgram, onTune, isFullscreen]);
+
+  const handleGridProgramInfo = useCallback((chIdx: number, progIdx: number) => {
+    pauseAutoScroll();
+    const ch = filteredChannels[chIdx];
+    const prog = ch && scheduleByChannel.get(ch.id)?.[progIdx];
+    if (prog) setProgramInfoModal({ channel: ch, program: prog });
+  }, [pauseAutoScroll, filteredChannels, scheduleByChannel]);
+
+  const handleWatchFromInfo = () => {
+    if (!programInfoModal) return;
+    const { channel, program } = programInfoModal;
+    setProgramInfoModal(null);
+    if (program.media_item_id) {
+      requestPlaybackHandoff('guide', 'player', channel.id, program.media_item_id, 0);
+    }
+    onTune(channel, program, { fromFullscreen: isFullscreen });
+  };
 
   const toggleFullscreen = useCallback(() => {
     const el = guideRef.current;
@@ -849,6 +880,7 @@ export default function Guide({
           channel={programInfoModal.channel}
           program={programInfoModal.program}
           onClose={() => setProgramInfoModal(null)}
+          onWatch={handleWatchFromInfo}
         />
       )}
       {searchOpen && (
@@ -875,7 +907,11 @@ export default function Guide({
         <GuideFilterDropdown
           channels={channels}
           scheduleByChannel={scheduleByChannel}
+          visibleChannels={filteredChannels}
           activeFilters={activeFilters}
+          onSelectChannel={(id) => { setFilterOpen(false); handlePromoChannelSelect(id); }}
+          onSearch={() => { setFilterOpen(false); setSearchOpen(true); }}
+          onAskAI={aiAvailable ? () => { setFilterOpen(false); setAIModalOpen(true); } : undefined}
           onToggleFilter={(filterId) => {
             const currentChannelId = focusedChannel?.id;
             const next = activeFilters.includes(filterId)
@@ -937,6 +973,8 @@ export default function Guide({
           onChannelClick={handleGridChannelClick}
           onProgramClick={handleGridProgramClick}
           hideDividers={activeFilters.length > 0}
+          onProgramInfo={handleGridProgramInfo}
+          visibleRowsRef={visibleRowsRef}
         />
       </div>
     </div>

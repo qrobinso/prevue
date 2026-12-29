@@ -50,19 +50,20 @@ export default function SleepTimerSettings({ sleepState, sleepActions }: SleepTi
 
       <div className="settings-subsection">
         <h4>ENABLE</h4>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Sleep timer"
               checked={enabled}
               onChange={handleEnabledToggle}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {enabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
         <p className="settings-field-hint">
           When enabled, press <kbd>T</kbd> in the player to set a sleep timer.
           The volume fades out and the screen dims before playback stops.

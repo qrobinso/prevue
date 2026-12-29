@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { getSettings, updateSettings } from '../../services/api';
 import { usePref } from '../../hooks/usePref';
+import { STYLE_STORAGE_KEY, useUiStyle } from '../../hooks/useApplyTheme';
 import './Settings.css';
 
 const PREVIEW_BG_KEY = 'preview_bg';
@@ -172,6 +173,9 @@ function getBootstrapColorTheme(): string {
 
 if (typeof window !== 'undefined') {
   document.documentElement.setAttribute('data-theme', getBootstrapColorTheme());
+  try {
+    if (localStorage.getItem(STYLE_STORAGE_KEY) === 'soft') document.documentElement.setAttribute('data-style', 'soft');
+  } catch {}
 }
 
 // Quality presets with bitrate (in bits per second) and max resolution
@@ -213,6 +217,8 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
   const [videoQualityId, setVideoQualityId] = usePref('video_quality', DEFAULT_QUALITY_ID);
   const videoQuality = findQualityPreset(videoQualityId);
   const [colorTheme, setColorThemeId] = usePref('color_theme', DEFAULT_THEME);
+  const [uiStyle, setUiStyle] = useUiStyle();
+  const soft = uiStyle === 'soft';
   const [previewBg, setPreviewBgState] = useState<PreviewBgOption>('theme');
   const [previewStyle, setPreviewStyle] = usePref<PreviewStyle>('preview_style', DEFAULT_PREVIEW_STYLE);
   const [autoScrollEnabled, setAutoScrollEnabled] = usePref('auto_scroll', false);
@@ -405,8 +411,30 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
       {show('theme') && (<>
       {!panel && <div className="settings-group-heading">APPEARANCE</div>}
 
-      <div className="settings-subsection">
-        <h4>COLOR SCHEME</h4>
+      <div className="settings-subsection settings-look-section">
+        <h4>{soft ? 'Style' : 'STYLE'}</h4>
+        <div className="settings-style-options" role="group" aria-label="Style">
+          {([['classic', 'Classic', 'Square, dense grid'], ['soft', 'Soft', 'Rounded cards and pills']] as const).map(([id, name, desc]) => (
+            <button
+              key={id}
+              className={`settings-style-btn ${uiStyle === id ? 'active' : ''}`}
+              aria-pressed={uiStyle === id}
+              onClick={() => setUiStyle(id)}
+            >
+              <span className={`settings-style-preview settings-style-preview-${id}`} aria-hidden="true">
+                <span /><span /><span /><span />
+              </span>
+              <span>
+                <span className="settings-style-name">{name}</span>
+                <span className="settings-style-desc">{desc}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="settings-subsection settings-look-section">
+        <h4>{soft ? 'Colors' : 'COLOR SCHEME'}</h4>
         <p className="settings-field-hint">
           Choose a color theme for the guide interface.
         </p>
@@ -415,6 +443,8 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
             <button
               key={theme.id}
               className={`settings-theme-btn ${colorTheme === theme.id ? 'active' : ''}`}
+              // Soft swatches are drawn in the theme's own colors
+              data-theme={soft ? theme.id : undefined}
               onClick={() => handleThemeChange(theme.id)}
               style={{
                 '--theme-bg': theme.colors.primary,
@@ -424,6 +454,7 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
               <span className="settings-theme-preview">
                 <span className="settings-theme-preview-bg" />
                 <span className="settings-theme-preview-accent" />
+                {soft && <span />}
               </span>
               <span className="settings-theme-info">
                 <span className="settings-theme-name">{theme.name}</span>
@@ -559,19 +590,20 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
         <p className="settings-field-hint">
           Color-code schedule blocks by content type.
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Guide colors"
               checked={guideColorsEnabled}
               onChange={handleGuideColorsToggle}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {guideColorsEnabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
         {guideColorsEnabled && (
           <div className="settings-color-options">
             <div className="settings-color-row">
@@ -609,66 +641,66 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
           Show metadata badges on schedule blocks in the guide.
         </p>
         <div className="settings-badge-group">
-          <div className="settings-badge-row">
-            <label className="settings-toggle">
+          <label className="settings-badge-row">
+            <span className="settings-toggle">
               <input
                 type="checkbox"
                 checked={guideRatingsEnabled}
                 onChange={handleGuideRatingsToggle}
               />
               <span className="settings-toggle-slider" />
-            </label>
+            </span>
             <span className="settings-badge-label">Rating</span>
             <span className="settings-badge-example guide-rating-badge">PG-13</span>
-          </div>
-          <div className="settings-badge-row">
-            <label className="settings-toggle">
+          </label>
+          <label className="settings-badge-row">
+            <span className="settings-toggle">
               <input
                 type="checkbox"
                 checked={guideYearEnabled}
                 onChange={handleGuideYearToggle}
               />
               <span className="settings-toggle-slider" />
-            </label>
+            </span>
             <span className="settings-badge-label">Year</span>
             <span className="settings-badge-example guide-year-badge">2024</span>
-          </div>
-          <div className="settings-badge-row">
-            <label className="settings-toggle">
+          </label>
+          <label className="settings-badge-row">
+            <span className="settings-toggle">
               <input
                 type="checkbox"
                 checked={guideResolutionEnabled}
                 onChange={handleGuideResolutionToggle}
               />
               <span className="settings-toggle-slider" />
-            </label>
+            </span>
             <span className="settings-badge-label">Resolution</span>
             <span className="settings-badge-example guide-resolution-badge">4K</span>
-          </div>
-          <div className="settings-badge-row">
-            <label className="settings-toggle">
+          </label>
+          <label className="settings-badge-row">
+            <span className="settings-toggle">
               <input
                 type="checkbox"
                 checked={guideHdrEnabled}
                 onChange={handleGuideHdrToggle}
               />
               <span className="settings-toggle-slider" />
-            </label>
+            </span>
             <span className="settings-badge-label">HDR</span>
             <span className="settings-badge-example guide-hdr-badge">HDR</span>
-          </div>
-          <div className="settings-badge-row">
-            <label className="settings-toggle">
+          </label>
+          <label className="settings-badge-row">
+            <span className="settings-toggle">
               <input
                 type="checkbox"
                 checked={guideTomatoEnabled}
                 onChange={handleGuideTomatoToggle}
               />
               <span className="settings-toggle-slider" />
-            </label>
+            </span>
             <span className="settings-badge-label">Tomato Score</span>
             <span className="settings-badge-example guide-tomato-badge">92%</span>
-          </div>
+          </label>
         </div>
       </div>
 
@@ -677,19 +709,20 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
         <p className="settings-field-hint">
           Show program artwork thumbnails in guide schedule blocks.
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Program artwork"
               checked={guideArtworkEnabled}
               onChange={handleGuideArtworkToggle}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {guideArtworkEnabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
       </div>
 
       <div className="settings-subsection">
@@ -698,19 +731,20 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
           Scroll through channels automatically like the classic TV Guide channel.
           Any input pauses scrolling temporarily.
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Auto-scroll"
               checked={autoScrollEnabled}
               onChange={handleAutoScrollToggle}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {autoScrollEnabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
         {autoScrollEnabled && (
           <div className="settings-speed-options">
             <span className="settings-speed-label">Speed:</span>
@@ -733,19 +767,20 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
         <p className="settings-field-hint">
           Scrolling marquee showing tonight's highlights, new additions, and library stats.
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Ticker"
               checked={tickerEnabled}
               onChange={handleTickerToggle}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {tickerEnabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
         {tickerEnabled && (
           <div className="settings-speed-options">
             <span className="settings-speed-label">Speed:</span>
@@ -770,8 +805,8 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
         <p className="settings-field-hint">
           Broadcast-style notifications that appear over the video during playback.
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
               checked={promoOverlay}
@@ -780,13 +815,13 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
               }}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             Now watching / Up next
           </span>
-        </div>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        </label>
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
               checked={startingSoon}
@@ -795,13 +830,13 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
               }}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             Starting soon on other channels
           </span>
-        </div>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        </label>
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
               checked={featurePromo}
@@ -810,11 +845,11 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
               }}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             Coming up later (about once an hour)
           </span>
-        </div>
+        </label>
       </div>
 
       </>)}
@@ -829,6 +864,7 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
           <input
             type="range"
             className="settings-slider"
+            aria-label="Channels shown in the guide"
             min={MIN_CHANNEL_COUNT}
             max={MAX_CHANNEL_COUNT}
             value={channelCount}

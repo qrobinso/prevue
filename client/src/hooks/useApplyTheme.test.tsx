@@ -81,6 +81,20 @@ describe('useApplyTheme', () => {
     await waitFor(() => expect(theme()).toBe('classic'));
   });
 
+  it("applies the profile's style, and classic when none is set", async () => {
+    vi.spyOn(api, 'getProfiles').mockResolvedValue([makeProfile()]);
+    const getPrefs = vi.spyOn(api, 'getProfilePrefs').mockResolvedValue({ ui_style: 'soft' });
+    const style = () => document.documentElement.getAttribute('data-style');
+
+    const { unmount } = render(<ProfileProvider><ThemeProbe /></ProfileProvider>);
+    await waitFor(() => expect(style()).toBe('soft'));
+    unmount();
+
+    getPrefs.mockResolvedValue({});
+    render(<ProfileProvider><ThemeProbe /></ProfileProvider>);
+    await waitFor(() => expect(style()).toBe('classic'));
+  });
+
   it('caches the applied theme for the next first paint', async () => {
     vi.spyOn(api, 'getProfiles').mockResolvedValue([makeProfile()]);
     vi.spyOn(api, 'getProfilePrefs').mockResolvedValue({ color_theme: 'midnight' });

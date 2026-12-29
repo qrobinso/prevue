@@ -4,6 +4,14 @@ import { usePref } from './usePref';
 export const THEME_STORAGE_KEY = 'prevue_color_theme';
 export const DEFAULT_COLOR_THEME = 'classic';
 
+export const STYLE_STORAGE_KEY = 'prevue_ui_style';
+export type UiStyle = 'classic' | 'soft';
+
+/** The profile's look: square "classic" or rounded "soft". Independent of the colour theme. */
+export function useUiStyle() {
+  return usePref<UiStyle>('ui_style', 'classic');
+}
+
 /**
  * Apply the active profile's colour theme to the document, app-wide.
  *
@@ -19,6 +27,7 @@ export const DEFAULT_COLOR_THEME = 'classic';
  */
 export function useApplyTheme(): void {
   const [colorTheme] = usePref('color_theme', DEFAULT_COLOR_THEME);
+  const [uiStyle] = useUiStyle();
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', colorTheme);
@@ -28,4 +37,13 @@ export function useApplyTheme(): void {
       // Storage unavailable; the theme still applies for this session.
     }
   }, [colorTheme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-style', uiStyle);
+    try {
+      localStorage.setItem(STYLE_STORAGE_KEY, uiStyle);
+    } catch {
+      // Storage unavailable; the style still applies for this session.
+    }
+  }, [uiStyle]);
 }

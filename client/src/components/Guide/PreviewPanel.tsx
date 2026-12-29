@@ -29,7 +29,9 @@ import IconicSceneOverlay from '../Player/IconicSceneOverlay';
 import CatchUpOverlay from '../Player/CatchUpOverlay';
 import { NotificationScope } from '../../notifications';
 import { usePref } from '../../hooks/usePref';
-import { ClosedCaptioningIcon, ArrowsInSimpleIcon, ArrowsOutSimpleIcon, SpeakerHighIcon, SpeakerSlashIcon } from '@phosphor-icons/react';
+import { useUiStyle } from '../../hooks/useApplyTheme';
+import { formatRuntime } from '../../utils/formatRuntime';
+import { ClosedCaptioningIcon, ArrowsInSimpleIcon, ArrowsOutSimpleIcon, SpeakerHighIcon, SpeakerSlashIcon, FilmSlateIcon } from '@phosphor-icons/react';
 import './Guide.css';
 
 /** Delay before starting preview stream (user may be browsing) */
@@ -77,6 +79,7 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
     const nav = navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } };
     return nav.userActivation?.hasBeenActive === true;
   };
+  const soft = useUiStyle()[0] === 'soft';
   const isClassic = previewStyle === 'classic-left' || previewStyle === 'classic-right';
   const zoomFontScale = Math.min(1.4, 4 / guideHours);
   const mobile = isPhone();
@@ -823,6 +826,14 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
     }, OVERLAY_VISIBLE_MS);
   }, []);
 
+  const openPlayer = useCallback(() => {
+    const itemId = currentItemIdRef.current;
+    if (channel && itemId) {
+      requestPlaybackHandoff('guide', 'player', channel.id, itemId, videoRef.current?.currentTime ?? 0);
+    }
+    onTune?.();
+  }, [channel, onTune]);
+
   const handlePreviewTap = useCallback(
     (e: React.MouseEvent | React.KeyboardEvent) => {
       if (!channel || !program) return;
@@ -842,17 +853,7 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
           singleTapTimerRef.current = null;
         }
         lastTapTimeRef.current = 0;
-        const itemId = currentItemIdRef.current;
-        if (itemId) {
-          requestPlaybackHandoff(
-            'guide',
-            'player',
-            channel.id,
-            itemId,
-            videoRef.current?.currentTime ?? 0
-          );
-        }
-        onTune?.();
+        openPlayer();
         return;
       }
 
@@ -878,7 +879,7 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
         }
       }, DOUBLE_TAP_MS);
     },
-    [channel, program, menuVisible, onTune, scheduleOverlayHide]
+    [channel, program, menuVisible, openPlayer, scheduleOverlayHide]
   );
 
   if (!channel) {
@@ -1099,7 +1100,7 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
           )}
           {program && (
             <>
-              <div className="preview-title" style={{ fontSize: previewFontSizes.title }}>{program.title}</div>
+              <div className={`preview-title ${program.title.length > 20 ? 'preview-title-long' : ''}`} style={{ fontSize: previewFontSizes.title }}>{program.title}</div>
               {!mobile && program.community_rating != null && program.community_rating > 0 && program.rating_image?.includes('rottentomatoes') && (
                 <div className="preview-tomato-row" style={{ fontSize: previewFontSizes.year }}>
                   <span className={`preview-tomato-badge ${program.rating_image.includes('.ripe') || program.rating_image.includes('.certified_fresh') ? 'preview-tomato-fresh' : 'preview-tomato-rotten'}`}>
@@ -1125,6 +1126,15 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
               )}
               {!mobile && program.genres && program.genres.length > 0 && (
                 <div className="preview-genres" style={{ fontSize: previewFontSizes.year }}>{program.genres.join(' · ')}</div>
+              )}
+              {soft && !mobile && program.type === 'program' && (
+                <div className="preview-route">
+                  <div><b>{formatTime(program.start_time, 'numeric')}</b>Started</div>
+                  <div className="preview-route-line" style={{ '--progress': `${getProgress(program, currentTime)}%` } as React.CSSProperties}>
+                    <span><FilmSlateIcon size={19} weight="bold" /></span>
+                  </div>
+                  <div><b>{formatTime(program.end_time, 'numeric')}</b>Ends</div>
+                </div>
               )}
               <div className="preview-time" style={{ fontSize: previewFontSizes.time }}>
                 {formatTime(program.start_time)} - {formatTime(program.end_time)}
@@ -1199,22 +1209,23 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
               {videoFit === 'contain' ? <ArrowsOutSimpleIcon size={20} weight="bold" /> : <ArrowsInSimpleIcon size={20} weight="bold" />}
             </button>
           )}
+          {soft && !mobile && onTune && program && (
+            <button
+              type="button"
+              className="preview-watch-btn"
+              onClick={(e) => { e.stopPropagation(); openPlayer(); }}
+            >
+              Watch full screen
+            </button>
+          )}
         </div>
       </div>
     </div>
   );
 }
 
-function formatTime(isoStr: string): string {
-  return new Date(isoStr).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-}
-
-function formatRuntime(durationMs: number): string {
-  const totalMinutes = Math.round(durationMs / 60000);
-  if (totalMinutes < 60) return `${totalMinutes}m`;
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+function formatTime(isoStr: string, hour: '2-digit' | 'numeric' = '2-digit'): string {
+  return new Date(isoStr).toLocaleTimeString([], { hour, minute: '2-digit' });
 }
 
 function getProgress(program: ScheduleProgram, now: Date): number {

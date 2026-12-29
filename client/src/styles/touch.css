@@ -1,0 +1,61 @@
+/* Touch screens: every control is at least 44px to tap, in both styles */
+@media (pointer: coarse) {
+  .player-back-btn,
+  .player-control-btn,
+  .preview-panel .preview-mute-btn,
+  .preview-panel .preview-audio-more-btn,
+  .channel-search-input,
+  .guide-ai-filter-btn,
+  .guide-search-btn,
+  .guide-filter-btn,
+  .guide-fullscreen-btn,
+  .guide-profile-btn,
+  .guide-settings-btn,
+  .guide-filter-option,
+  .player-settings-option.player-settings-option,
+  .player-settings-mute,
+  .settings-preview-bg-btn,
+  .filter-section-header,
+  .ai-filter-modal-btn,
+  .ai-filter-modal-close,
+  .ai-filter-modal-example,
+  .settings-nav-item,
+  .settings-divider-label-input,
+  .settings-ai-suggestion-chip,
+  .channel-search-result,
+  .channel-search-close,
+  .settings-button-group-btn,
+  .settings-multiplier-btn,
+  .settings-btn-sm,
+  .settings-toggle-row,
+  .settings-badge-row,
+  .metrics-range-btn,
+  .profile-btn { min-height: 44px; }
+
+  .guide-ai-filter-btn,
+  .guide-search-btn,
+  .guide-filter-btn,
+  .guide-fullscreen-btn,
+  .guide-profile-btn,
+  .guide-settings-btn,
+  .player-settings-mute,
+  .player-control-btn,
+  .preview-panel .preview-mute-btn,
+  .preview-panel .preview-audio-more-btn,
+  .ai-filter-modal-close,
+  .channel-search-close,
+  .settings-multiplier-btn,
+  .settings-btn-sm,
+  .profile-btn { min-width: 44px; justify-content: center; }
+
+  /* The track stays thin; the area around it takes the touch */
+  .settings-slider { box-sizing: content-box; margin-block: -17px; padding-block: 17px; border-color: transparent; background-clip: content-box; }
+}
+
+/* Dialogs scroll when the screen is too short for them, such as a phone on its side */
+@media (max-height: 500px) {
+  .ai-filter-modal-backdrop { padding: 8px; }
+  .ai-filter-modal { max-height: 100%; overflow-y: auto; }
+  .guide-filter-modal { max-height: 100%; }
+  .guide-filter-options { min-height: 0; }
+}

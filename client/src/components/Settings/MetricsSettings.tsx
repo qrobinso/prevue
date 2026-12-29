@@ -139,19 +139,19 @@ export default function MetricsSettings() {
 
       <div className="settings-subsection">
         <h4>TRACKING</h4>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
               checked={metricsEnabled}
               onChange={handleToggleMetrics}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             Enable metrics tracking
           </span>
-        </div>
+        </label>
         <p className="settings-field-hint">
           {metricsEnabled
             ? 'Prevue records each device that opens the app, plus watch time and channel changes per device.'

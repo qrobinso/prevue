@@ -96,6 +96,8 @@ export function NavigationProvider({ children }: { children: ReactNode }) {
     savedFocusRef.current.delete(id);
     // Restore focus after a tick so the layer's DOM has unmounted
     requestAnimationFrame(() => {
+      // Reopened already (StrictMode remounts): don't take focus back from it
+      if (savedFocusRef.current.has(id)) return;
       restoreFocus(saved ?? null);
     });
   }, []);

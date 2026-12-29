@@ -291,7 +291,7 @@ export default function Settings({ onClose, sleepState, sleepActions }: Settings
             <div className="settings-panel-header">
               <span className="settings-panel-crumb">{activeDef.group}</span>
               <span className="settings-panel-crumb-sep">/</span>
-              <span className="settings-panel-crumb-current">{activeDef.label.toUpperCase()}</span>
+              <span className="settings-panel-crumb-current">{activeDef.label}</span>
             </div>
             {renderPanel()}
           </div>

@@ -141,8 +141,8 @@ export default function IPTVSettings() {
           Enable the IPTV server to let external apps like TiviMate, Kodi, or VLC
           connect to Prevue and watch your channels.
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
               checked={enabled}
@@ -150,11 +150,11 @@ export default function IPTVSettings() {
               disabled={saving}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             Enable IPTV Server
           </span>
-        </div>
+        </label>
       </div>
 
       {enabled && (

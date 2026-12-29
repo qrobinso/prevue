@@ -723,19 +723,19 @@ export default function ChannelSettings() {
           {/* Content Type Separation Toggle — only relevant when both types are enabled */}
           {contentTypesFilter.movies && contentTypesFilter.tv_shows && (
             <div className="settings-separate-toggle">
-              <div className="settings-toggle-row">
-                <label className="settings-toggle">
+              <label className="settings-toggle-row">
+                <span className="settings-toggle">
                   <input
                     type="checkbox"
                     checked={separateContentTypes}
                     onChange={handleSeparateToggle}
                   />
                   <span className="settings-toggle-slider" />
-                </label>
+                </span>
                 <span className="settings-toggle-label">
                   {separateContentTypes ? 'SEPARATE MOVIES & TV' : 'MIX MOVIES & TV'}
                 </span>
-              </div>
+              </label>
               <p className="settings-field-hint" style={{ marginTop: 4 }}>
                 {separateContentTypes
                   ? 'Each channel type creates separate movie and TV channels.'
@@ -746,23 +746,24 @@ export default function ChannelSettings() {
 
           {/* Schedule auto-update controls */}
           <div className="settings-separate-toggle">
-            <div className="settings-toggle-row">
-              <label className="settings-toggle">
+            <label className="settings-toggle-row">
+              <span className="settings-toggle">
                 <input
                   type="checkbox"
                   checked={scheduleAutoUpdateEnabled}
                   onChange={handleScheduleAutoUpdateToggle}
                 />
                 <span className="settings-toggle-slider" />
-              </label>
+              </span>
               <span className="settings-toggle-label">
                 {scheduleAutoUpdateEnabled ? 'AUTO-UPDATE SCHEDULE ENABLED' : 'AUTO-UPDATE SCHEDULE DISABLED'}
               </span>
-            </div>
+            </label>
             <div className="settings-field" style={{ marginTop: 8 }}>
               <label>Update every X hours</label>
               <input
                 type="number"
+                aria-label="Hours between schedule updates"
                 min={1}
                 max={168}
                 step={1}

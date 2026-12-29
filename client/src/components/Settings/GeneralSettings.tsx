@@ -260,19 +260,20 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
 
       <div className="settings-subsection">
         <h4>JUST WATCH</h4>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Auto-tune"
               checked={autoTuneOn}
               onChange={() => setAutoTuneOn(!autoTuneOn)}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {autoTuneOn ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
         <p className="settings-field-hint">
           Skip the guide and start watching immediately when you open the app.
           Prevue picks a channel based on time of day and your watch history.
@@ -281,19 +282,19 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
 
       <div className="settings-subsection">
         <h4>PROGRESS TRACKING</h4>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
               checked={sharePlaybackProgress}
               onChange={handleSharePlaybackToggle}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             Share playback progress with {mediaServiceName}
           </span>
-        </div>
+        </label>
         <p className="settings-field-hint">
           Syncs your watch progress to {mediaServiceName} so &quot;Continue Watching&quot; and watched status stay up to date.
         </p>
@@ -424,20 +425,21 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
           when an iconic scene is playing on any channel.
           {!aiConfig?.hasKey && ' Set up AI above to enable.'}
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Iconic scenes"
               checked={iconicScenesEnabled}
               onChange={handleIconicScenesToggle}
               disabled={!aiConfig?.hasKey}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {iconicScenesEnabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
         <div className="settings-iconic-refresh">
           <button
             className="settings-btn settings-btn-sm"
@@ -462,20 +464,21 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
           shown in the channel ticker marquee.
           {!aiConfig?.hasKey && ' Set up AI above to enable.'}
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Program facts"
               checked={programFactsEnabled}
               onChange={handleProgramFactsToggle}
               disabled={!aiConfig?.hasKey}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {programFactsEnabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
       </div>
 
       <div className={`settings-subsection ${!aiConfig?.hasKey ? 'settings-disabled' : ''}`}>
@@ -485,20 +488,21 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
           Summarizes what&apos;s happened so far without spoiling the rest.
           {!aiConfig?.hasKey && ' Set up AI above to enable.'}
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="What did I miss"
               checked={catchUpEnabled}
               onChange={handleCatchUpToggle}
               disabled={!aiConfig?.hasKey}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {catchUpEnabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
       </div>
 
       <div className={`settings-subsection ${!aiConfig?.hasKey ? 'settings-disabled' : ''}`}>
@@ -508,20 +512,21 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
           you&apos;d love. Shows a gold badge in the guide and recommendations in the ticker.
           {!aiConfig?.hasKey && ' Set up AI above to enable.'}
         </p>
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
+              aria-label="Hidden gems"
               checked={hiddenGemsEnabled}
               onChange={handleHiddenGemsToggle}
               disabled={!aiConfig?.hasKey}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             {hiddenGemsEnabled ? 'ON' : 'OFF'}
           </span>
-        </div>
+        </label>
         <div className="settings-iconic-refresh">
           <button
             className="settings-btn settings-btn-sm"

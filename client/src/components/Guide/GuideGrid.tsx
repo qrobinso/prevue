@@ -4,6 +4,8 @@ import type { ChannelWithProgram } from '../../services/api';
 import type { ClockFormat } from '../Settings/DisplaySettings';
 import { DEFAULT_GUIDE_COLOR_MOVIE, DEFAULT_GUIDE_COLOR_EPISODE } from '../Settings/DisplaySettings';
 import { usePref } from '../../hooks/usePref';
+import { useUiStyle } from '../../hooks/useApplyTheme';
+import { formatRuntime } from '../../utils/formatRuntime';
 import { isIconicSceneActive } from './guideFilterUtils';
 import {
   type GuideDivider,
@@ -155,6 +157,10 @@ interface GuideGridProps {
   onChannelClick: (channelIdx: number) => void;
   onProgramClick: (channelIdx: number, programIdx: number) => void;
   hideDividers?: boolean;
+  /** Soft style on phones: open the details of the program on an already-selected channel */
+  onProgramInfo: (channelIdx: number, programIdx: number) => void;
+  /** Kept up to date with how many whole rows fit, so auto-scroll never skips a channel */
+  visibleRowsRef?: React.MutableRefObject<number>;
 }
 
 const BASE_ROW_HEIGHT = 52;
@@ -162,11 +168,93 @@ const BASE_CHANNEL_COL_WIDTH = 144;
 const MIN_CHANNEL_COL_WIDTH = 72;
 const MIN_ROW_HEIGHT = 44;
 const PROGRAM_CELL_GAP = 6;
+const SOFT_ROW_HEIGHT = 66;
+const SOFT_CHANNEL_COL_WIDTH = 148;
+const TICKET_ROW_HEIGHT = 142;
+const TICKET_DIVIDER_HEIGHT = 44;
 const SLOT_MS = 30 * 60 * 1000;
 const TOTAL_SCHEDULE_HOURS = 8;
 const VIRTUAL_OVERSCAN_ROWS = 4;
 
+/** What a channel shows at a given moment, and the first real program after it. */
+export function programsAt(programs: ScheduleProgram[], atMs: number): { currentIdx: number; nextIdx: number } {
+  return {
+    currentIdx: programs.findIndex(p => p.start_ms! <= atMs && atMs < p.end_ms!),
+    nextIdx: programs.findIndex(p => p.start_ms! > atMs && p.type !== 'interstitial'),
+  };
+}
+
+interface GuideTicketProps {
+  channel: ChannelWithProgram;
+  chIdx: number;
+  programs: ScheduleProgram[];
+  isFocused: boolean;
+  atMs: number;
+  nowMs: number;
+  formatClock: (ms: number) => string;
+  onChannelClick: (channelIdx: number) => void;
+  onProgramClick: (channelIdx: number, programIdx: number) => void;
+  onProgramInfo: (channelIdx: number, programIdx: number) => void;
+}
+
+/** Soft style on phones: one card per channel instead of a timeline row. */
+function GuideTicket({ channel, chIdx, programs, isFocused, atMs, nowMs, formatClock, onChannelClick, onProgramClick, onProgramInfo }: GuideTicketProps) {
+  const { currentIdx, nextIdx } = programsAt(programs, atMs);
+  const current = programs[currentIdx];
+  const next = programs[nextIdx];
+  const airing = !!current && current.start_ms! <= nowMs;
+
+  const handleClick = () => {
+    if (current && !airing) onProgramClick(chIdx, currentIdx);
+    else if (current && isFocused) onProgramInfo(chIdx, currentIdx);
+    else onChannelClick(chIdx);
+  };
+
+  return (
+    <div className={`guide-ticket ${isFocused ? 'guide-ticket-focused' : ''}`}>
+      <button type="button" className="guide-ticket-main" onClick={handleClick}>
+        <span className="guide-ticket-num">{channel.number}</span>
+        {current?.type !== 'interstitial' && current?.thumbnail_url && (
+          <img
+            key={current.media_item_id}
+            className="guide-ticket-art"
+            src={`/api/images/${current.media_item_id}/Primary?maxWidth=160`}
+            alt=""
+            loading="lazy"
+            draggable={false}
+            onError={(e) => { e.currentTarget.style.display = 'none'; }}
+          />
+        )}
+        <span className="guide-ticket-text">
+          <span className="guide-ticket-channel">{channel.name}</span>
+          <span className="guide-ticket-title">{current?.title ?? 'Nothing scheduled'}</span>
+          {current && airing && (
+            <span className="guide-ticket-progress">
+              <span className="guide-ticket-bar">
+                <span style={{ width: `${((nowMs - current.start_ms!) / (current.end_ms! - current.start_ms!)) * 100}%` }} />
+              </span>
+              {formatRuntime(current.end_ms! - nowMs)}
+            </span>
+          )}
+          {current && !airing && (
+            <span className="guide-ticket-progress">
+              {formatClock(current.start_ms!)} · {formatRuntime(current.end_ms! - current.start_ms!)}
+            </span>
+          )}
+        </span>
+      </button>
+      {next && (
+        <button type="button" className="guide-ticket-next" onClick={() => onProgramClick(chIdx, nextIdx)}>
+          <span className="guide-ticket-next-time">{formatClock(next.start_ms!)}</span>
+          <span className="guide-ticket-next-title">{next.title}</span>
+        </button>
+      )}
+    </div>
+  );
+}
+
 interface GuideProgramCellProps {
+  soft: boolean;
   prog: ScheduleProgram;
   progIdx: number;
   chIdx: number;
@@ -194,6 +282,7 @@ interface GuideProgramCellProps {
 }
 
 const GuideProgramCell = memo(function GuideProgramCell({
+  soft,
   prog,
   progIdx,
   chIdx,
@@ -231,18 +320,35 @@ const GuideProgramCell = memo(function GuideProgramCell({
 
   const isCurrentlyAiring = isAiring;
   const subtitleThreshold = isMobile ? 120 : 150;
-  const showSubtitle = width > subtitleThreshold && prog.subtitle && prog.type !== 'interstitial';
-  const cellShowArtwork = showArtwork && prog.type !== 'interstitial' && prog.thumbnail_url && width > artworkThreshold;
-  const artworkSpace = cellShowArtwork ? artworkSize + 6 : 0;
 
   const padding = 8;
   // Compute scroll position from time rather than DOM scrollLeft to avoid
   // iOS momentum-scroll desync that causes text to pop right then snap back.
   const computedScrollLeft = ((Date.now() - rangeStartMs) / SLOT_MS) * timeSlotWidth;
   const scrollPastCell = computedScrollLeft - left;
+  // Soft cells are cut off at the current time (see softLeft), so size their content by what is left
+  const shownWidth = soft ? width - Math.max(0, scrollPastCell) : width;
+  const showBadges = prog.type !== 'interstitial';
+  const softMeta = soft && showBadges
+    ? [
+        prog.subtitle,
+        showRatings && prog.rating,
+        showYear && prog.year,
+        showResolution && prog.resolution,
+        showHdr && prog.is_hdr && 'HDR',
+      ].filter(Boolean).join(' · ')
+    : '';
+  const subtitle = soft ? softMeta : prog.subtitle;
+  const showSubtitle = shownWidth > (soft ? 60 : subtitleThreshold) && subtitle && prog.type !== 'interstitial';
+  const cellShowArtwork = showArtwork && prog.type !== 'interstitial' && prog.thumbnail_url && shownWidth > (soft ? 150 : artworkThreshold);
+  const artworkSpace = cellShowArtwork ? artworkSize + 6 : 0;
   const reservedForText = Math.min(150, width * 0.4);
   const maxOffset = Math.max(0, width - padding * 2 - reservedForText - artworkSpace);
-  const titleOffset = Math.max(0, Math.min(scrollPastCell, maxOffset));
+  const titleOffset = soft ? 0 : Math.max(0, Math.min(scrollPastCell, maxOffset));
+  const softLeft = `max(${left}px, calc(-1 * var(--guide-scroll-x, 0px)))`;
+  const position = soft
+    ? { left: softLeft, width: `max(0px, calc(${left + width}px - ${softLeft}))` }
+    : { left, width };
 
   const cellBg = guideColors.enabled && prog.type !== 'interstitial'
     ? prog.content_type === 'movie'
@@ -258,12 +364,12 @@ const GuideProgramCell = memo(function GuideProgramCell({
   return (
     <div
       className={`guide-program-cell ${isFocused ? 'guide-program-focused' : ''} ${isCurrentlyAiring ? 'guide-program-airing' : ''} ${prog.type === 'interstitial' ? 'guide-program-interstitial' : ''}`}
-      style={{ left, width, background: cellBg }}
+      style={{ ...position, background: cellBg }}
       onClick={() => onProgramClick(chIdx, progIdx)}
       title={prog.title + (prog.subtitle ? ` - ${prog.subtitle}` : '')}
     >
       <div className="guide-program-content" style={{ transform: `translate3d(${titleOffset}px,0,0)` }}>
-        {continuationArrow && <span className="guide-continuation-arrow">{continuationArrow}</span>}
+        {continuationArrow && !soft && <span className="guide-continuation-arrow">{continuationArrow}</span>}
         {cellShowArtwork && (
           <ArtworkThumbnail itemId={prog.media_item_id} size={artworkSize} />
         )}
@@ -272,7 +378,7 @@ const GuideProgramCell = memo(function GuideProgramCell({
             {prog.title}
             {prog.type !== 'interstitial' && (showRatings || showYear || showResolution || showHdr || showTomato || isIconicNow || isGem) && (
               <>
-                {showRatings && prog.rating && (
+                {!soft && showRatings && prog.rating && (
                   <span className="guide-rating-badge">{prog.rating}</span>
                 )}
                 {showTomato && prog.community_rating != null && prog.community_rating > 0 && isRottenTomatoes(prog.rating_image) && (
@@ -280,13 +386,13 @@ const GuideProgramCell = memo(function GuideProgramCell({
                     {isFresh(prog.rating_image) ? '🍅' : '🪣'} {formatRTRating(prog.community_rating)}
                   </span>
                 )}
-                {showYear && prog.year && (
+                {!soft && showYear && prog.year && (
                   <span className="guide-year-badge">{prog.year}</span>
                 )}
-                {showResolution && prog.resolution && (
+                {!soft && showResolution && prog.resolution && (
                   <span className="guide-resolution-badge">{prog.resolution}</span>
                 )}
-                {showHdr && prog.is_hdr && (
+                {!soft && showHdr && prog.is_hdr && (
                   <span className="guide-hdr-badge">HDR</span>
                 )}
                 {isIconicNow && (
@@ -303,7 +409,7 @@ const GuideProgramCell = memo(function GuideProgramCell({
           </span>
           {showSubtitle && (
             <span className="guide-program-subtitle" style={{ fontSize: Math.max(programTitleFontSize - 3, 13) }}>
-              {prog.subtitle}
+              {subtitle}
             </span>
           )}
         </div>
@@ -313,6 +419,7 @@ const GuideProgramCell = memo(function GuideProgramCell({
 });
 
 interface GuideRowProps {
+  soft: boolean;
   channel: ChannelWithProgram;
   chIdx: number;
   programs: ScheduleProgram[];
@@ -348,6 +455,7 @@ interface GuideRowProps {
 }
 
 const GuideRow = memo(function GuideRow({
+  soft,
   channel,
   chIdx,
   programs,
@@ -398,6 +506,7 @@ const GuideRow = memo(function GuideRow({
           return (
           <GuideProgramCell
             key={`${prog.start_time}-${progIdx}`}
+            soft={soft}
             prog={prog}
             progIdx={progIdx}
             chIdx={chIdx}
@@ -442,7 +551,12 @@ function GuideGrid({
   onChannelClick,
   onProgramClick,
   hideDividers = false,
+  onProgramInfo,
+  visibleRowsRef,
 }: GuideGridProps) {
+  const soft = useUiStyle()[0] === 'soft';
+  /** Soft style on phones: the time picked from the pill strip, or null for now */
+  const [ticketTime, setTicketTime] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const timeHeaderRef = useRef<HTMLDivElement>(null);
@@ -530,14 +644,14 @@ function GuideGrid({
       clockRef.current.textContent = new Date().toLocaleTimeString([], {
         hour: '2-digit',
         minute: '2-digit',
-        second: '2-digit',
+        second: soft ? undefined : '2-digit',
         hour12: clockFormat === '12h',
       });
     };
     updateClock();
     const timer = setInterval(updateClock, 1000);
     return () => clearInterval(timer);
-  }, [clockFormat]);
+  }, [clockFormat, soft]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -560,11 +674,19 @@ function GuideGrid({
   const isSmallMobile = containerWidth > 0 && containerWidth < 480;
 
   const rawRowHeight = gridHeight > 0 ? Math.floor(gridHeight / visibleChannels) : BASE_ROW_HEIGHT;
-  const rowHeight = Math.max(rawRowHeight, MIN_ROW_HEIGHT);
+  // Same 767px breakpoint as the stylesheets
+  const tickets = soft && containerWidth > 0 && window.innerWidth <= 767;
+  const minRowHeight = soft && gridHeight > 300 ? SOFT_ROW_HEIGHT : MIN_ROW_HEIGHT;
+  const rowHeight = tickets ? TICKET_ROW_HEIGHT : Math.max(rawRowHeight, minRowHeight);
+  if (visibleRowsRef && gridHeight > 0) {
+    visibleRowsRef.current = Math.max(1, Math.min(visibleChannels, Math.floor(gridHeight / rowHeight)));
+  }
   const scale = rowHeight / BASE_ROW_HEIGHT;
 
   const baseColWidth = isMobile ? (isSmallMobile ? 78 : 96) : BASE_CHANNEL_COL_WIDTH;
-  const channelColWidth = Math.max(Math.round(baseColWidth * Math.min(scale, 1.5)), MIN_CHANNEL_COL_WIDTH);
+  const channelColWidth = soft
+    ? SOFT_CHANNEL_COL_WIDTH
+    : Math.max(Math.round(baseColWidth * Math.min(scale, 1.5)), MIN_CHANNEL_COL_WIDTH);
 
   const numVisibleTimeSlots = guideHours * 2;
   const availableWidth = containerWidth - channelColWidth;
@@ -581,7 +703,9 @@ function GuideGrid({
   const zoomFontScale = Math.min(1.4, 4 / guideHours);
   const programTitleFontSize = clampFont(13 * baseFontScale * zoomFontScale, 13, 18);
 
-  const artworkSize = Math.max(Math.round(rowHeight - 12), 24);
+  const artworkSize = soft
+    ? Math.min(Math.round(rowHeight - 20), 62)
+    : Math.max(Math.round(rowHeight - 12), 24);
   const artworkThreshold = isMobile ? 100 : 120;
 
   const timeHeaderHeight = Math.max(28, Math.min(48, Math.round(32 * Math.min(scale, 1.5))));
@@ -621,6 +745,10 @@ function GuideGrid({
     }
     return keys;
   }, [nowMs, scheduleByChannel]);
+
+  const ticketAtMs = ticketTime !== null && ticketTime > nowMs ? ticketTime : nowMs;
+  const formatClock = (ms: number) =>
+    new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: clockFormat === '12h' });
 
   const totalSlotsWidth = timeSlots.length * timeSlotWidth;
   const maxScroll = timeSlotWidth;
@@ -736,10 +864,10 @@ function GuideGrid({
     let top = 0;
     for (const item of guideItems) {
       offsets.push(top);
-      top += rowHeight;
+      top += tickets && item.kind === 'divider' ? TICKET_DIVIDER_HEIGHT : rowHeight;
     }
     return { offsets, totalHeight: top };
-  }, [guideItems, rowHeight]);
+  }, [guideItems, rowHeight, tickets]);
 
   // Helper: find the top offset for a channel by its chIdx in the merged guide items
   const getChannelTop = useCallback((chIdx: number) => {
@@ -786,6 +914,25 @@ function GuideGrid({
       ref={containerRef}
       style={{ '--guide-channel-col-width': `${channelColWidth}px`, visibility: containerWidth > 0 ? 'visible' : 'hidden' } as React.CSSProperties}
     >
+      {tickets ? (
+      <div className="guide-time-pills" role="group" aria-label="Show what is on at">
+        {[nowMs, ...timeSlots.map(t => t.getTime()).filter(t => t > nowMs)].map((t, i) => {
+          const [clock, period] = formatClock(t).split(/\s/);
+          return (
+            <button
+              key={i === 0 ? 'now' : t}
+              type="button"
+              className={`guide-time-pill ${ticketAtMs === t ? 'active' : ''}`}
+              aria-pressed={ticketAtMs === t}
+              onClick={() => setTicketTime(i === 0 ? null : t)}
+            >
+              {(i === 0 || period) && <span>{i === 0 ? 'Now' : period}</span>}
+              <b>{clock}</b>
+            </button>
+          );
+        })}
+      </div>
+      ) : (
       <div className="guide-time-header" style={{ height: timeHeaderHeight }}>
         <div className="guide-time-header-spacer guide-time-header-clock-wrap">
           <span ref={clockRef} className="guide-time-header-clock" style={{ fontSize: timeHeaderClockFontSize }} />
@@ -793,11 +940,12 @@ function GuideGrid({
         <div className="guide-time-header-slots" ref={timeHeaderRef}>
           {timeSlots.map((slot, i) => (
             <div key={i} className="guide-time-slot" style={{ width: timeSlotWidth, fontSize: timeSlotFontSize }}>
-              {slot.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: clockFormat === '12h' })}
+              <span>{slot.toLocaleTimeString([], { hour: soft ? 'numeric' : '2-digit', minute: '2-digit', hour12: clockFormat === '12h' })}</span>
             </div>
           ))}
         </div>
       </div>
+      )}
 
       <div className="guide-grid" ref={gridRef} onScroll={handleGridScroll}>
         <div className="guide-rows-virtualizer" style={{ height: itemOffsets.totalHeight }}>
@@ -808,7 +956,7 @@ function GuideGrid({
             if (item.kind === 'divider') {
               return (
                 <div key={`div-${item.divider.id}`} className="guide-row-virtual-item" style={{ top }}>
-                  <div className="guide-divider-row" style={{ height: rowHeight, minWidth: channelColWidth + totalSlotsWidth }}>
+                  <div className="guide-divider-row" style={tickets ? { height: TICKET_DIVIDER_HEIGHT } : { height: rowHeight, minWidth: channelColWidth + totalSlotsWidth }}>
                     {item.divider.label && (
                       <span className="guide-divider-label" style={{ fontSize: channelNameFontSize }}>
                         {item.divider.label}
@@ -821,10 +969,29 @@ function GuideGrid({
 
             const { channel, chIdx } = item;
             const allPrograms = scheduleByChannel.get(channel.id) || EMPTY_PROGRAMS;
+            if (tickets) {
+              return (
+                <div key={channel.id} className="guide-row-virtual-item" style={{ top }}>
+                  <GuideTicket
+                    channel={channel}
+                    chIdx={chIdx}
+                    programs={allPrograms}
+                    isFocused={chIdx === focusedChannelIdx}
+                    atMs={ticketAtMs}
+                    nowMs={nowMs}
+                    formatClock={formatClock}
+                    onChannelClick={onChannelClick}
+                    onProgramClick={onProgramClick}
+                    onProgramInfo={onProgramInfo}
+                  />
+                </div>
+              );
+            }
             const { programs, startOffset } = getVisiblePrograms(allPrograms, rangeStartMs, rangeEndMs);
             return (
               <div key={channel.id} className="guide-row-virtual-item" style={{ top }}>
                 <GuideRow
+                  soft={soft}
                   channel={channel}
                   chIdx={chIdx}
                   programs={programs}

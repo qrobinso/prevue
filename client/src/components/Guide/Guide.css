@@ -454,6 +454,8 @@ html[data-preview-bg="white"] .preview-video-container {
 .preview-info { transition: opacity 0.3s; }
 .preview-panel:has(.snipe) .preview-info { opacity: 0; }
 .preview-panel:has(.snipe) .preview-right { margin-bottom: var(--snipe-lift, 0px); }
+/* The lifted audio menu has less room above it */
+.preview-panel:has(.snipe):not(.preview-panel-classic) .preview-audio-more-menu { max-height: max(140px, calc(52vh - var(--snipe-lift, 0px) - 140px)); }
 
 /* Classic layout: info has its own panel, so keep it and air promos over the video only. */
 @media (min-width: 768px) and (min-height: 501px), (min-width: 1024px) {

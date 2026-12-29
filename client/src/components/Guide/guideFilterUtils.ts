@@ -72,7 +72,7 @@ export function isIconicSceneActive(program: ScheduleProgram, nowMs: number): bo
   });
 }
 
-function findCurrentProgram(programs: ScheduleProgram[], now: number): ScheduleProgram | null {
+export function findCurrentProgram(programs: ScheduleProgram[], now: number): ScheduleProgram | null {
   for (const p of programs) {
     const start = p.start_ms ?? new Date(p.start_time).getTime();
     const end = p.end_ms ?? new Date(p.end_time).getTime();

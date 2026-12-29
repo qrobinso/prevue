@@ -430,19 +430,19 @@ export default function FilterSettings() {
 
       {/* Unwatched Only Toggle */}
       <div className="settings-subsection">
-        <div className="settings-toggle-row">
-          <label className="settings-toggle">
+        <label className="settings-toggle-row">
+          <span className="settings-toggle">
             <input
               type="checkbox"
               checked={unwatchedOnly}
               onChange={handleUnwatchedToggle}
             />
             <span className="settings-toggle-slider" />
-          </label>
+          </span>
           <span className="settings-toggle-label">
             Unwatched content only
           </span>
-        </div>
+        </label>
         <p className="settings-field-hint">
           Only include content you haven't finished watching. Removes fully watched movies and episodes from all channels.
         </p>
