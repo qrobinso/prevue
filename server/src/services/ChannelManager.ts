@@ -2,7 +2,7 @@ import type Database from 'better-sqlite3';
 import type { ChannelParsed, ChannelFilter, MediaItem } from '../types/index.js';
 import type { MediaProvider } from './MediaProvider.js';
 import { ScheduleEngine } from './ScheduleEngine.js';
-import { groupLibrary, shapeGroups } from './channelBuilder.js';
+import { groupLibrary, isEligible, shapeGroups } from './channelBuilder.js';
 import type { ChannelDraft, ChannelGroup, GlobalFilters } from './channelBuilder.js';
 import { CHANNEL_PRESETS, PRESET_CATEGORIES, getPresetById, NOW_PLAYING_PRESET_ID } from '../data/channelPresets.js';
 import * as queries from '../db/queries.js';
@@ -38,8 +38,8 @@ export class ChannelManager {
 
   /** Work out the channels a list of presets produces, without saving anything. */
   async buildDrafts(presetIds: string[], onProgress?: ProgressCallback): Promise<ChannelDraft[]> {
-    const library = this.provider.getLibraryItems();
     const filters = this.getFilterSettings();
+    const eligible = this.provider.getLibraryItems().filter(item => isEligible(item, filters));
     const usedNames = new Set(
       queries.getAllChannels(this.db).filter(c => c.type === 'custom').map(c => c.name)
     );
@@ -61,8 +61,8 @@ export class ChannelManager {
           copies = 1;
         } else {
           const candidates = preset.isDynamic
-            ? await groupLibrary(preset, library, filters, this.provider)
-            : [{ key: preset.id, name: preset.name, filter: preset.filter, items: this.filterItemsByChannelFilter(library, preset.filter) }];
+            ? await groupLibrary(preset, eligible, this.provider)
+            : [{ key: preset.id, name: preset.name, filter: preset.filter, items: this.filterItemsByChannelFilter(eligible, preset.filter) }];
           groups = shapeGroups(preset, candidates, filters, item => this.provider.getItemDurationMs(item));
         }
 

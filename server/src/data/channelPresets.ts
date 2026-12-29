@@ -312,18 +312,6 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
 
   // ─── Thematic / Curated ──────────────────────────────────
   {
-    id: 'award-winners',
-    name: 'Award Winners',
-    description: 'Oscar and Emmy winning content',
-    category: 'thematic',
-    icon: '🏆',
-    filter: {
-      includeMovies: true,
-      includeEpisodes: true,
-      // Note: This would need external data or tags in Jellyfin
-    },
-  },
-  {
     id: 'holiday-halloween',
     name: 'Halloween',
     description: 'Spooky seasonal content',

@@ -1,9 +1,33 @@
 import type { ChannelFilter, ChannelPreset, MediaItem } from '../types/index.js';
 import type { MediaProvider } from './MediaProvider.js';
 
-const MIN_CHANNEL_DURATION_MS = 4 * 60 * 60 * 1000;
-const MIN_PEOPLE_CHANNEL_DURATION_MS = 2 * 60 * 60 * 1000;
-const MAX_GENRE_CHANNELS_PER_ITEM = 2;
+const HOUR_MS = 60 * 60 * 1000;
+const MAX_GENRE_CHANNELS_PER_ITEM = 3;
+
+/** What a channel needs to avoid being the same few titles all day. A series counts as one title. */
+interface Minimum {
+  durationMs: number;
+  movies: number;
+  series: number;
+  /** For channels mixing movies and series where neither is enough alone. */
+  combined: number;
+}
+const BROAD_MINIMUM: Minimum = { durationMs: 4 * HOUR_MS, movies: 8, series: 3, combined: 8 };
+const NARROW_MINIMUM: Minimum = { durationMs: 2 * HOUR_MS, movies: 4, series: 3, combined: 8 };
+const FIXED_PRESET_MINIMUM: Minimum = { durationMs: 4 * HOUR_MS, movies: 1, series: 1, combined: 1 };
+const MINIMUMS: Record<string, Minimum> = {
+  genres: BROAD_MINIMUM, eras: BROAD_MINIMUM, studios: BROAD_MINIMUM, networks: BROAD_MINIMUM,
+  directors: NARROW_MINIMUM, actors: NARROW_MINIMUM, composers: NARROW_MINIMUM, collections: NARROW_MINIMUM,
+};
+
+/** Kinds whose too-small groups are pooled into one channel instead of dropped. */
+const MERGED_NAMES: Record<string, (half?: string) => string> = {
+  eras: half => (half ? `Classics ${half}` : 'Classics'),
+  collections: half => (half ? `${half === 'TV' ? 'TV' : 'Movie'} Collections` : 'Collections'),
+  directors: half => (half === 'TV' ? "Directors' Showcase TV" : "Directors' Showcase"),
+  actors: half => (half === 'TV' ? "Actors' Showcase TV" : "Actors' Showcase"),
+  composers: half => (half === 'TV' ? "Composers' Showcase TV" : "Composers' Showcase"),
+};
 
 // People in these lists rank first (in list order) when they appear in the library;
 // everyone else follows by number of library items.
@@ -126,6 +150,13 @@ export function isEligible(item: MediaItem, filters: GlobalFilters): boolean {
     && (item.Genres ?? []).every(g => isGenreAllowed(g, filters.genreFilter));
 }
 
+/** The unit viewers notice repeating: a movie, or a whole series. */
+export function titleKey(item: MediaItem): string {
+  return item.Type === 'Episode' ? item.SeriesId ?? item.SeriesName ?? item.Id : item.Id;
+}
+
+const countTitles = (items: MediaItem[]) => new Set(items.map(titleKey)).size;
+
 // ─── Grouping ─────────────────────────────────────────────
 
 const slug = (name: string) => name.toLowerCase().replace(/\s+/g, '-');
@@ -177,53 +208,50 @@ const canonicalGenre = (genre: string) =>
   ?? PRIORITY_GENRES.find(g => g.toLowerCase() === genre.toLowerCase())
   ?? genre;
 
-function groupGenres(preset: ChannelPreset, library: MediaItem[], filters: GlobalFilters): ChannelGroup[] {
-  const groups = groupBy(library, i => (i.Genres ?? []).map(canonicalGenre));
-  const leads = new Set(library.map(i => i.Genres?.[0]));
-  const leadCount = groupBy(library, i => (i.Genres ?? []).slice(0, 1));
-  return rankNames(groups, PRIORITY_GENRES)
-    .filter(([genre]) => (PRIORITY_GENRES.includes(genre) || leads.has(genre)) && isGenreAllowed(genre, filters.genreFilter))
-    .sort(([a], [b]) => PRIORITY_GENRES.includes(a) || PRIORITY_GENRES.includes(b)
-      ? 0 : (leadCount.get(b)?.length ?? 0) - (leadCount.get(a)?.length ?? 0))
-    .map(([genre, items]) => ({
-      key: `${preset.id}:${slug(genre)}`, name: genre, filter: { ...preset.filter, genres: [genre] }, items, genre,
+function groupGenres(preset: ChannelPreset, items: MediaItem[]): ChannelGroup[] {
+  return rankNames(groupBy(items, i => (i.Genres ?? []).map(canonicalGenre)), PRIORITY_GENRES)
+    .map(([genre, genreItems]) => ({
+      key: `${preset.id}:${slug(genre)}`, name: genre, filter: { ...preset.filter, genres: [genre] }, items: genreItems, genre,
     }));
 }
 
-function groupDecades(preset: ChannelPreset, library: MediaItem[]): ChannelGroup[] {
-  const decades = groupBy(library, i => (i.ProductionYear ? [Math.floor(i.ProductionYear / 10) * 10] : []));
+function groupDecades(preset: ChannelPreset, items: MediaItem[]): ChannelGroup[] {
+  const decades = groupBy(items, i => (i.ProductionYear ? [Math.floor(i.ProductionYear / 10) * 10] : []));
   return [...decades]
-    .filter(([, items]) => items.length >= 10)
     .sort((a, b) => b[1].length - a[1].length)
-    .map(([start, items]) => ({
+    .map(([start, decadeItems]) => ({
       key: `${preset.id}:${start}s`,
       name: DECADE_NAMES[start] ?? `${start}s Channel`,
       filter: { ...preset.filter, minYear: start, maxYear: start + 9 },
-      items,
+      items: decadeItems,
     }));
 }
 
-/** Split the library into the candidate channels of a dynamic preset, in display order. */
+/**
+ * Split eligible items into the candidate channels of a dynamic preset, in display order.
+ * `everyName` skips the popularity cut, so an existing channel can always find its group.
+ */
 export async function groupLibrary(
-  preset: ChannelPreset, library: MediaItem[], filters: GlobalFilters, provider: MediaProvider,
+  preset: ChannelPreset, eligible: MediaItem[], provider: MediaProvider, everyName = false,
 ): Promise<ChannelGroup[]> {
+  const eligibleIds = new Set(eligible.map(i => i.Id));
+  const onlyEligible = (items: MediaItem[]) => items.filter(i => eligibleIds.has(i.Id));
   switch (preset.dynamicType) {
-    case 'genres': return groupGenres(preset, library, filters);
-    case 'eras': return groupDecades(preset, library);
+    case 'genres': return groupGenres(preset, eligible);
+    case 'eras': return groupDecades(preset, eligible);
     case 'collections':
       return (await provider.getCollections()).map(c => ({
-        key: `${preset.id}:${c.id}`, name: c.name, filter: { ...preset.filter, collectionId: c.id }, items: c.items,
+        key: `${preset.id}:${c.id}`, name: c.name, filter: { ...preset.filter, collectionId: c.id }, items: onlyEligible(c.items),
       }));
     case 'playlists':
       return (await provider.getPlaylists()).map(p => ({
-        key: `${preset.id}:${p.id}`, name: p.name, filter: { ...preset.filter, playlistId: p.id }, items: p.items,
+        key: `${preset.id}:${p.id}`, name: p.name, filter: { ...preset.filter, playlistId: p.id }, items: onlyEligible(p.items),
       }));
   }
   const grouping = NAME_GROUPINGS[preset.dynamicType ?? ''];
   if (!grouping) return [];
-  return rankNames(groupBy(library, grouping.namesOf), grouping.priority)
-    .filter(([, items]) => items.length >= grouping.minItems)
-    .slice(0, grouping.limit)
+  const ranked = rankNames(groupBy(eligible, grouping.namesOf), grouping.priority);
+  return (everyName ? ranked : ranked.filter(([, items]) => items.length >= grouping.minItems).slice(0, grouping.limit))
     .map(([name, items]) => ({
       key: `${preset.id}:${slug(name)}`, name, filter: { ...preset.filter, [grouping.filterKey]: [name] }, items,
     }));
@@ -236,34 +264,62 @@ const HALVES = [
   { type: 'Episode', suffix: 'TV', filter: { includeMovies: false, includeEpisodes: true } },
 ];
 
-/** Apply filters, minimums and the movie/TV split to a preset's groups. */
+/** Put each item on at most three genre channels, filling the scarcest first so they are not starved. */
+export function limitGenreOverlap<T extends { items: MediaItem[] }>(channels: T[]): T[] {
+  const uses = new Map<string, number>();
+  const limited = new Map<T, MediaItem[]>();
+  for (const channel of [...channels].sort((a, b) => countTitles(a.items) - countTitles(b.items))) {
+    const items = channel.items.filter(i => (uses.get(i.Id) ?? 0) < MAX_GENRE_CHANNELS_PER_ITEM);
+    for (const i of items) uses.set(i.Id, (uses.get(i.Id) ?? 0) + 1);
+    limited.set(channel, items);
+  }
+  return channels.map(channel => ({ ...channel, items: limited.get(channel)! }));
+}
+
+/** Turn a preset's groups into channels: split movies from TV, enforce minimums, pool what is too small. */
 export function shapeGroups(
   preset: ChannelPreset, groups: ChannelGroup[], filters: GlobalFilters, durationMs: (item: MediaItem) => number,
 ): ChannelGroup[] {
-  const isPeople = ['directors', 'actors', 'composers'].includes(preset.dynamicType ?? '');
-  const minDurationMs = isPeople ? MIN_PEOPLE_CHANNEL_DURATION_MS : MIN_CHANNEL_DURATION_MS;
-  const longEnough = (items: MediaItem[]) => items.reduce((sum, i) => sum + durationMs(i), 0) >= minDurationMs;
+  const kind = preset.dynamicType ?? '';
+  // The user picked these titles, so they are never split or judged too small.
+  if (kind === 'playlists') return groups.filter(g => g.items.length > 0);
+
+  const minimum = MINIMUMS[kind] ?? FIXED_PRESET_MINIMUM;
   const split = filters.separateContentTypes && filters.contentTypes.movies && filters.contentTypes.tv_shows
     && preset.filter.includeMovies !== false && preset.filter.includeEpisodes !== false;
 
-  const genreUses = new Map<string, number>();
-  return groups.flatMap(group => {
-    let items = group.items.filter(i => isEligible(i, filters));
-    if (preset.dynamicType === 'playlists') return items.length > 0 ? [{ ...group, items }] : [];
-    if (preset.dynamicType === 'genres') {
-      items = items.filter(i => (genreUses.get(i.Id) ?? 0) < MAX_GENRE_CHANNELS_PER_ITEM);
-    }
-    if (!longEnough(items)) return [];
-    if (preset.dynamicType === 'genres') {
-      for (const i of items) genreUses.set(i.Id, (genreUses.get(i.Id) ?? 0) + 1);
-    }
-    if (!split) return [{ ...group, items }];
-    return HALVES.map(half => ({
+  const isEnough = ({ items }: ChannelGroup) => {
+    if (items.reduce((sum, i) => sum + durationMs(i), 0) < minimum.durationMs) return false;
+    const movies = countTitles(items.filter(i => i.Type === 'Movie'));
+    const series = countTitles(items) - movies;
+    return movies >= minimum.movies || series >= minimum.series || movies + series >= minimum.combined;
+  };
+
+  const shape = (group: ChannelGroup, nameOf: (half?: string) => string) => {
+    const parts = !split ? [{ ...group, name: nameOf() }] : HALVES.map(half => ({
       ...group,
       key: `${group.key}-${half.suffix.toLowerCase()}`,
-      name: `${group.name} ${half.suffix}`,
+      name: nameOf(half.suffix),
       filter: { ...group.filter, ...half.filter },
-      items: items.filter(i => i.Type === half.type),
-    })).filter(part => longEnough(part.items));
-  });
+      items: group.items.filter(i => i.Type === half.type),
+    }));
+    const enough = parts.filter(isEnough);
+    if (enough.length === 0 && isEnough(group)) return { enough: [{ ...group, name: nameOf() }], tooSmall: [] };
+    return { enough, tooSmall: parts.filter(p => !enough.includes(p)).flatMap(p => p.items) };
+  };
+
+  const shaped = groups.map(group => ({ group, ...shape(group, half => (half ? `${group.name} ${half}` : group.name)) }));
+  const channels = shaped.flatMap(s => s.enough);
+  if (kind === 'genres') return limitGenreOverlap(channels).filter(isEnough);
+
+  const mergedName = MERGED_NAMES[kind];
+  const small = shaped.filter(s => s.tooSmall.length > 0);
+  if (!mergedName || small.length === 0) return channels;
+  const pool: ChannelGroup = {
+    key: `${preset.id}:merged`,
+    name: mergedName(),
+    filter: { ...preset.filter, mergedFrom: small.map(s => s.group.key) },
+    items: [...new Map(small.flatMap(s => s.tooSmall).map(i => [i.Id, i])).values()],
+  };
+  return [...channels, ...shape(pool, mergedName).enough];
 }

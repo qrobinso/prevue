@@ -20,7 +20,7 @@ Additional presets available in Settings:
 - **Time & Mood** - Late Night, Saturday Morning, Feel Good
 - **Audience** - Kids, Family, Adults Only
 - **Smart** - Unwatched, Favorites, Continue Watching
-- **Thematic** - Holiday, Cult Classics, Award Winners
+- **Thematic** - Holiday, Cult Classics
 
 ### AI Channel Creation
 

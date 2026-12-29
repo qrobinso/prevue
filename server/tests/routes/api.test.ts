@@ -157,7 +157,7 @@ describe('API Routes', () => {
     });
 
     it('POST /api/channels/regenerate should regenerate auto channels', async () => {
-      const movies = createMockMovieLibrary(5, 'Action');
+      const movies = createMockMovieLibrary(10, 'Action');
       const { app } = createApiApp(movies);
 
       const res = await request(app).post('/api/channels/regenerate');
