@@ -61,7 +61,7 @@ AI features can run on your own Claude plan instead of an OpenRouter key. Prevue
 2. In Prevue, go to **Settings → General → AI** and set **Provider** to **Claude Code**.
 
 - AI features count toward your plan's usage limits. Creating a channel sends your whole library list, so it is the largest request.
-- The default model is `opus`; `sonnet`, `haiku` or a full model ID also work.
+- Pick the model from the list: Fable, Opus (default), Sonnet or Haiku. Each always uses its newest version.
 - `ANTHROPIC_*` variables are ignored, so an API key is never billed by accident.
 - The Docker image does not include Claude Code, so this works only when Prevue runs directly on a computer.
 - This is for your own use with your own plan. Anthropic does not allow apps to run other people's requests through a personal plan; see its [terms for Claude Code](https://code.claude.com/docs/en/legal-and-compliance).

@@ -19,6 +19,14 @@ function SubModal({ id, onClose, children }: { id: string; onClose: () => void; 
 const APP_VERSION = '1.0.0';
 const GITHUB_URL = 'https://github.com/qrobinso/prevue';
 
+/** Claude Code model names; each always means the newest version of that model. */
+const CLAUDE_MODELS = [
+  { id: 'fable', label: 'Fable (most capable, uses the most of your plan)' },
+  { id: 'opus', label: 'Opus (default)' },
+  { id: 'sonnet', label: 'Sonnet (lighter on your plan)' },
+  { id: 'haiku', label: 'Haiku (lightest)' },
+];
+
 export type GeneralPanel = 'sources' | 'playback' | 'ai' | 'about' | 'system';
 
 interface GeneralSettingsProps {
@@ -372,18 +380,27 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
               </div>}
 
               <div className="settings-field">
-                <label>Model</label>
-                <input
-                  type="text"
-                  value={aiModelInput}
-                  onChange={e => setAiModelInput(e.target.value)}
-                  placeholder={aiConfig?.defaultModel || 'google/gemini-3-flash-preview'}
-                />
-                <span className="settings-field-hint">
-                  {usingClaude
-                    ? 'Claude model (opus, sonnet, haiku, or a full model ID)'
-                    : 'OpenRouter model ID (e.g. google/gemini-3-flash-preview, anthropic/claude-sonnet-4)'}
-                </span>
+                <label htmlFor="ai-model">Model</label>
+                {usingClaude ? (
+                  <select id="ai-model" value={aiModelInput} onChange={e => setAiModelInput(e.target.value)}>
+                    {CLAUDE_MODELS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                    {/* A full model ID can still be set through the API; show it rather than a wrong choice. */}
+                    {!CLAUDE_MODELS.some(m => m.id === aiModelInput) && <option value={aiModelInput}>{aiModelInput}</option>}
+                  </select>
+                ) : (
+                  <>
+                    <input
+                      id="ai-model"
+                      type="text"
+                      value={aiModelInput}
+                      onChange={e => setAiModelInput(e.target.value)}
+                      placeholder={aiConfig?.defaultModel || 'google/gemini-3-flash-preview'}
+                    />
+                    <span className="settings-field-hint">
+                      OpenRouter model ID (e.g. google/gemini-3-flash-preview, anthropic/claude-sonnet-4)
+                    </span>
+                  </>
+                )}
               </div>
 
               {aiError && <div className="settings-error">{aiError}</div>}
