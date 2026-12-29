@@ -51,20 +51,20 @@ function buildNotificationData(scene: IconicSceneData, program: ScheduleProgram)
   if (isApproaching) {
     const secondsUntil = (scene.timestamp_minutes - elapsedMin) * 60;
     return {
-      label: 'ICONIC SCENE \u2014 COMING UP',
-      labelColor: '#e040fb',
+      placement: 'left',
+      wrap: true,
+      label: 'Iconic scene coming up',
       title: scene.name,
       subtitle: `Starting in ~${formatCountdown(secondsUntil)} \u2014 ${scene.why}`,
-      className: 'notifications-overlay--iconic',
     };
   }
 
   return {
-    label: 'ICONIC SCENE \u2014 NOW',
-    labelColor: '#e040fb',
+    placement: 'left',
+    wrap: true,
+    label: 'Iconic scene now',
     title: scene.name,
     subtitle: scene.why,
-    className: 'notifications-overlay--iconic',
   };
 }
 

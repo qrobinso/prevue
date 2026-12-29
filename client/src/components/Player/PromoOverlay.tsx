@@ -1,21 +1,32 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback } from 'react';
 import type { Channel, ScheduleProgram } from '../../types';
-import { sanitizeImageUrl } from '../../utils/sanitize';
-import { ArrowRight } from '@phosphor-icons/react';
+import { usePref } from '../../hooks/usePref';
 import { useNotifications } from '../../notifications';
-import './Player.css';
+import { featureWhen, isFeatureDue, pickFeature, promoArt, relevanceScore, startMsOf } from './promoPicks';
 
 export interface PromoOverlayHandle {
   trigger: () => void;
 }
 
-/** Duration the "Starting Soon" card stays on screen (ms). */
+/** Duration the "Starting Soon" promo stays on screen (ms). */
 const STARTING_SOON_DURATION_MS = 10_000;
 const STARTING_SOON_ID = 'starting-soon';
 const STARTING_SOON_PRIORITY = 10; // Lower than iconic scene (20)
 
 const PROMO_ID = 'promo-card';
 const PROMO_PRIORITY = 5; // Lower than starting-soon (10) and iconic scene (20)
+
+const FEATURE_ID = 'feature';
+const FEATURE_PRIORITY = 4; // Lowest: an ad never bumps anything else
+const FEATURE_DURATION_MS = 9_000;
+
+/** Quiet time after tuning in, and between promos that could air at any minute. */
+const INITIAL_DELAY_MS = 15_000;
+const COOLDOWN_MS = 3 * 60 * 1000;
+
+// Module-level so moving between the guide and the player doesn't replay the hourly ad.
+let lastFeatureAt = 0;
+let lastFeatureItemId: string | null = null;
 
 interface PromoOverlayProps {
   currentProgram: ScheduleProgram;
@@ -24,6 +35,8 @@ interface PromoOverlayProps {
   enabled: boolean;
   /** Separate toggle for "Starting Soon" cross-channel notifications */
   startingSoonEnabled: boolean;
+  /** Separate toggle for the hourly bottom-quarter ad */
+  featureEnabled: boolean;
   creditsVisible: boolean;
   /** Full schedule map for cross-channel "Starting Soon" lookup */
   scheduleByChannel?: Map<number, ScheduleProgram[]>;
@@ -65,23 +78,6 @@ function schedulePromoTimes(startMs: number, endMs: number): number[] {
   return times;
 }
 
-function relevanceScore(
-  candidate: ScheduleProgram,
-  currentGenres: string[],
-  currentRating: string | null,
-): number {
-  let score = 0;
-  if (currentGenres.length > 0 && candidate.genres?.length) {
-    for (const g of candidate.genres) {
-      if (currentGenres.includes(g)) score += 2;
-    }
-  }
-  if (currentRating && candidate.rating === currentRating) {
-    score += 1;
-  }
-  return score;
-}
-
 function findStartingSoon(
   scheduleByChannel: Map<number, ScheduleProgram[]>,
   currentChannelId: number,
@@ -89,8 +85,6 @@ function findStartingSoon(
 ): { program: ScheduleProgram; channelId: number } | null {
   const now = Date.now();
   const oneMinFromNow = now + 60_000;
-  const currentGenres = currentProgram.genres ?? [];
-  const currentRating = currentProgram.rating;
   const contentType = currentProgram.content_type;
 
   let best: {
@@ -104,10 +98,10 @@ function findStartingSoon(
     if (channelId === currentChannelId) continue;
     for (const p of programs) {
       if (p.type !== 'program') continue;
-      const startMs = p.start_ms ?? new Date(p.start_time).getTime();
+      const startMs = startMsOf(p);
       if (startMs <= now || startMs > oneMinFromNow) continue;
       if (contentType && p.content_type !== contentType) continue;
-      const score = relevanceScore(p, currentGenres, currentRating);
+      const score = relevanceScore(p, currentProgram);
       if (!best || score > best.score || (score === best.score && startMs < best.startsAt)) {
         best = { program: p, channelId, score, startsAt: startMs };
       }
@@ -119,14 +113,13 @@ function findStartingSoon(
 
 const SLOT_DURATION_MS = 5000;
 
-type Phase = 'now' | 'next';
-
 export default function PromoOverlay({
   currentProgram,
   upcomingPrograms,
   isInterstitial,
   enabled,
   startingSoonEnabled,
+  featureEnabled,
   creditsVisible,
   scheduleByChannel,
   channels,
@@ -134,10 +127,7 @@ export default function PromoOverlay({
   triggerRef,
   onTuneChannel,
 }: PromoOverlayProps) {
-  const [phase, setPhase] = useState<Phase>('now');
-
   const scheduledTimesRef = useRef<number[]>([]);
-  const programIdRef = useRef<string | null>(null);
   const sequenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startAppearanceRef = useRef<() => void>(() => {});
   const startingSoonShownRef = useRef<string | null>(null);
@@ -145,6 +135,7 @@ export default function PromoOverlay({
   const programStartedAtRef = useRef<number>(Date.now());
   const promoVisibleRef = useRef(false);
 
+  const [clockFormat] = usePref('clock_format', '12h');
   const { overlay } = useNotifications();
   const { show: showNotification, hide: hideNotification } = overlay;
 
@@ -159,45 +150,35 @@ export default function PromoOverlay({
 
   const hidePromo = useCallback(() => {
     promoVisibleRef.current = false;
+    clearSequenceTimer();
     hideNotification(PROMO_ID);
-  }, [hideNotification]);
+  }, [clearSequenceTimer, hideNotification]);
 
-  const showPromoForProgram = useCallback((prog: ScheduleProgram, label: string) => {
-    const backdropUrl = prog.backdrop_url || prog.thumbnail_url || prog.banner_url;
-    const hdBackdrop = backdropUrl
-      ? sanitizeImageUrl(backdropUrl + (backdropUrl.includes('?') ? '&' : '?') + 'maxWidth=960') || undefined
-      : undefined;
-
+  const showPromoForProgram = useCallback((prog: ScheduleProgram, label: string, totalMs: number) => {
     promoVisibleRef.current = true;
     showNotification(PROMO_ID, PROMO_PRIORITY, {
+      placement: 'left',
       label,
-      labelColor: 'var(--text-gold)',
       title: prog.title,
-      subtitle: prog.subtitle || undefined,
-      meta: (
-        <>
-          {prog.year && <span className="notifications-overlay-chip">{prog.year}</span>}
-          {prog.rating && <span className="notifications-overlay-chip">{prog.rating}</span>}
-        </>
-      ),
-      backdropUrl: hdBackdrop,
-      className: 'notifications-overlay--promo',
-      autoDismissMs: 0, // managed by our own sequence timer
+      subtitle: prog.subtitle || [prog.year, prog.rating].filter(Boolean).join(', ') || undefined,
+      autoDismissMs: totalMs,
+      onDismiss: hidePromo,
     });
-  }, [showNotification]);
+  }, [showNotification, hidePromo]);
 
-  // Start the two-phase promo card appearance sequence
+  // Start the two-phase promo sequence
   const startAppearance = useCallback(() => {
     if (isInterstitial || creditsVisible || !enabled) return;
 
     clearSequenceTimer();
-    setPhase('now');
-    showPromoForProgram(currentProgram, "YOU'RE WATCHING");
+    const totalMs = nextProgram ? SLOT_DURATION_MS * 2 : SLOT_DURATION_MS;
+    showPromoForProgram(currentProgram, 'Now watching', totalMs);
 
     if (nextProgram) {
       sequenceTimerRef.current = setTimeout(() => {
-        setPhase('next');
-        showPromoForProgram(nextProgram, 'COMING UP NEXT');
+        const startTime = new Date(nextProgram.start_time)
+          .toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: clockFormat !== '24h' });
+        showPromoForProgram(nextProgram, `Up next at ${startTime}`, totalMs);
         sequenceTimerRef.current = setTimeout(() => {
           hidePromo();
         }, SLOT_DURATION_MS);
@@ -207,7 +188,7 @@ export default function PromoOverlay({
         hidePromo();
       }, SLOT_DURATION_MS);
     }
-  }, [currentProgram, nextProgram, isInterstitial, creditsVisible, enabled, clearSequenceTimer, showPromoForProgram, hidePromo]);
+  }, [currentProgram, nextProgram, isInterstitial, creditsVisible, enabled, clockFormat, clearSequenceTimer, showPromoForProgram, hidePromo]);
 
   startAppearanceRef.current = startAppearance;
 
@@ -223,22 +204,19 @@ export default function PromoOverlay({
 
   // Schedule promo appearances when program changes
   useEffect(() => {
-    const programId = currentProgram.media_item_id;
-    if (programId === programIdRef.current) return;
-    programIdRef.current = programId;
     programStartedAtRef.current = Date.now();
 
     hidePromo();
-    clearSequenceTimer();
     startingSoonShownRef.current = null;
     hideNotification(STARTING_SOON_ID);
+    hideNotification(FEATURE_ID);
 
     if (!enabled || currentProgram.type === 'interstitial') {
       scheduledTimesRef.current = [];
       return;
     }
 
-    const startMs = currentProgram.start_ms ?? new Date(currentProgram.start_time).getTime();
+    const startMs = startMsOf(currentProgram);
     const endMs = currentProgram.end_ms ?? new Date(currentProgram.end_time).getTime();
     scheduledTimesRef.current = schedulePromoTimes(startMs, endMs);
 
@@ -263,14 +241,11 @@ export default function PromoOverlay({
   useEffect(() => {
     if (!startingSoonEnabled || !scheduleByChannel || !channels || currentChannelId == null) return;
 
-    const COOLDOWN_MS = 3 * 60 * 1000;
-    const INITIAL_DELAY_MS = 15_000;
-
     const interval = setInterval(() => {
       if (isInterstitial || creditsVisible || promoVisibleRef.current) return;
 
       if (Date.now() - programStartedAtRef.current < INITIAL_DELAY_MS) return;
-      if (Date.now() - startingSoonLastShownAt.current < COOLDOWN_MS) return;
+      if (Date.now() - Math.max(startingSoonLastShownAt.current, lastFeatureAt) < COOLDOWN_MS) return;
 
       const match = findStartingSoon(scheduleByChannel, currentChannelId, currentProgram);
       if (!match) return;
@@ -280,33 +255,20 @@ export default function PromoOverlay({
       startingSoonLastShownAt.current = Date.now();
 
       const ch = channels.find((c) => c.id === match.channelId);
-      const channelName = ch ? `CH ${ch.number} ${ch.name}` : null;
-      const ssClickable = match.channelId != null && !!onTuneChannel;
-
-      const ssBackdropUrl = match.program.backdrop_url || match.program.thumbnail_url || match.program.banner_url;
-      const ssHdBackdrop = ssBackdropUrl
-        ? sanitizeImageUrl(ssBackdropUrl + (ssBackdropUrl.includes('?') ? '&' : '?') + 'maxWidth=1280') || undefined
-        : undefined;
 
       showNotification(STARTING_SOON_ID, STARTING_SOON_PRIORITY, {
-        label: 'STARTING SOON',
-        labelColor: undefined, // uses CSS default (cyan via modifier)
+        placement: 'right',
+        label: 'Starting in 1 minute',
         title: match.program.title,
-        subtitle: match.program.subtitle || undefined,
-        meta: (
-          <>
-            {channelName && <span className="notifications-overlay-channel">{channelName}</span>}
-            {match.program.year && <span className="notifications-overlay-chip">{match.program.year}</span>}
-            {match.program.rating && <span className="notifications-overlay-chip">{match.program.rating}</span>}
-            {ssClickable && <span className="notifications-overlay-tune">Tune In <ArrowRight size={14} weight="bold" /></span>}
-          </>
-        ),
-        backdropUrl: ssHdBackdrop,
-        className: 'notifications-overlay--starting-soon',
+        subtitle: match.program.subtitle || ch?.name,
+        artUrl: promoArt(match.program),
+        slab: ch && { top: 'CH', main: String(ch.number) },
         autoDismissMs: STARTING_SOON_DURATION_MS,
         pauseOnHover: true,
-        onClick: ssClickable ? () => {
-          onTuneChannel!(match.channelId);
+        // Unregister on dismiss, or the scope would block every later one too.
+        onDismiss: () => hideNotification(STARTING_SOON_ID),
+        onClick: onTuneChannel ? () => {
+          onTuneChannel(match.channelId);
           hideNotification(STARTING_SOON_ID);
         } : undefined,
       });
@@ -316,22 +278,59 @@ export default function PromoOverlay({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [startingSoonEnabled, scheduleByChannel, channels, currentChannelId, currentProgram, isInterstitial, creditsVisible, showNotification, hideNotification, onTuneChannel]);
 
+  // Feature ad — about once an hour, never close to another promo
+  useEffect(() => {
+    if (!featureEnabled || !scheduleByChannel || !channels || isInterstitial || creditsVisible) return;
+
+    const interval = setInterval(() => {
+      const now = Date.now();
+      if (promoVisibleRef.current || !isFeatureDue(now, lastFeatureAt)) return;
+      if (now - programStartedAtRef.current < INITIAL_DELAY_MS) return;
+      if (now - startingSoonLastShownAt.current < COOLDOWN_MS) return;
+
+      const pick = pickFeature(scheduleByChannel, currentProgram, now, lastFeatureItemId);
+      const ch = pick && channels.find((c) => c.id === pick.channelId);
+      if (!pick || !ch) return;
+      lastFeatureAt = now;
+      lastFeatureItemId = pick.program.media_item_id;
+
+      const startMs = startMsOf(pick.program);
+      const time = new Date(startMs)
+        .toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: clockFormat !== '24h' })
+        .replace(/\s?[AP]M$/, '');
+      showNotification(FEATURE_ID, FEATURE_PRIORITY, {
+        placement: 'banner',
+        label: `${featureWhen(startMs)} on ${ch.name}`,
+        title: pick.program.title,
+        subtitle: pick.program.subtitle || [pick.program.year, pick.program.rating].filter(Boolean).join(', ') || undefined,
+        artUrl: promoArt(pick.program),
+        slab: { top: `CH ${ch.number}`, main: time },
+        autoDismissMs: FEATURE_DURATION_MS,
+        pauseOnHover: true,
+        onDismiss: () => hideNotification(FEATURE_ID),
+      });
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [featureEnabled, scheduleByChannel, channels, currentProgram, isInterstitial, creditsVisible, clockFormat, showNotification, hideNotification]);
+
   // Suppress if conditions change mid-display
   useEffect(() => {
     if (promoVisibleRef.current && (isInterstitial || creditsVisible || !enabled)) {
       hidePromo();
-      clearSequenceTimer();
     }
     if (isInterstitial || creditsVisible) {
       hideNotification(STARTING_SOON_ID);
+      hideNotification(FEATURE_ID);
     }
-  }, [isInterstitial, creditsVisible, enabled, clearSequenceTimer, hideNotification, hidePromo]);
+  }, [isInterstitial, creditsVisible, enabled, hideNotification, hidePromo]);
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
       hideNotification(STARTING_SOON_ID);
       hideNotification(PROMO_ID);
+      hideNotification(FEATURE_ID);
     };
   }, [hideNotification]);
 

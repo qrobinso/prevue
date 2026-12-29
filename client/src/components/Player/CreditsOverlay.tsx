@@ -1,63 +1,40 @@
-import { useState, useEffect } from 'react';
+import { useEffect } from 'react';
 import type { ScheduleProgram } from '../../types';
-import { sanitizeImageUrl } from '../../utils/sanitize';
-import './Player.css';
+import { useNotifications } from '../../notifications';
+import { promoArt } from './promoPicks';
+
+const CREDITS_ID = 'credits';
+const CREDITS_PRIORITY = 30; // Above every other overlay
 
 interface CreditsOverlayProps {
   nextProgram: ScheduleProgram;
   currentProgram: ScheduleProgram | null;
 }
 
+/** Bottom-quarter "Up next" banner with a live countdown while the credits roll. */
 export default function CreditsOverlay({ nextProgram, currentProgram }: CreditsOverlayProps) {
-  const [countdown, setCountdown] = useState('');
+  const { show, hide } = useNotifications().overlay;
 
   useEffect(() => {
+    const endMs = new Date(currentProgram?.end_time ?? nextProgram.start_time).getTime();
+    const startTime = new Date(nextProgram.start_time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
     const tick = () => {
-      if (!currentProgram) return;
-      const endMs = new Date(currentProgram.end_time).getTime();
       const remaining = Math.max(0, Math.ceil((endMs - Date.now()) / 1000));
-      const m = Math.floor(remaining / 60);
-      const s = remaining % 60;
-      setCountdown(m > 0 ? `${m}:${s.toString().padStart(2, '0')}` : `${s}s`);
+      show(CREDITS_ID, CREDITS_PRIORITY, {
+        placement: 'banner',
+        label: `Up next at ${startTime}`,
+        title: nextProgram.title,
+        subtitle: nextProgram.subtitle || undefined,
+        artUrl: promoArt(nextProgram),
+        slab: { top: 'Starts in', main: `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}` },
+      });
     };
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [currentProgram]);
+  }, [nextProgram, currentProgram, show]);
 
-  const startTime = new Date(nextProgram.start_time).toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  useEffect(() => () => hide(CREDITS_ID), [hide]);
 
-  const backdropUrl = nextProgram.backdrop_url || nextProgram.thumbnail_url || nextProgram.banner_url;
-  const hdBackdrop = backdropUrl
-    ? backdropUrl + (backdropUrl.includes('?') ? '&' : '?') + 'maxWidth=1280'
-    : null;
-
-  return (
-    <div className="credits-overlay">
-      <div className="credits-overlay-content">
-        <div className="credits-info">
-          <span className="credits-label">UP NEXT</span>
-          <span className="credits-title">{nextProgram.title}</span>
-          {nextProgram.subtitle && (
-            <span className="credits-subtitle">{nextProgram.subtitle}</span>
-          )}
-          <div className="credits-meta">
-            <span className="credits-time">{startTime}</span>
-            {countdown && (
-              <span className="credits-countdown">Starts in {countdown}</span>
-            )}
-          </div>
-        </div>
-        {hdBackdrop && (
-          <div
-            className="credits-backdrop"
-            style={{ backgroundImage: `url("${sanitizeImageUrl(hdBackdrop) || ''}")` }}
-          />
-        )}
-      </div>
-    </div>
-  );
+  return null; // Rendering handled by NotificationScope
 }

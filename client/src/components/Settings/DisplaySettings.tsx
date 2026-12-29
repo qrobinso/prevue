@@ -220,6 +220,7 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
   const autoScrollSpeed = findScrollSpeedPreset(autoScrollSpeedId);
   const [promoOverlay, setPromoOverlay] = usePref('promo_overlay', true);
   const [startingSoon, setStartingSoon] = usePref('starting_soon', true);
+  const [featurePromo, setFeaturePromo] = usePref('feature_promo', true);
   const [guideColorsEnabled, setGuideColorsEnabled] = usePref('guide_colors_enabled', false);
   const [guideColorMovie, setGuideColorMovie] = usePref('guide_color_movie', DEFAULT_GUIDE_COLOR_MOVIE);
   const [guideColorEpisode, setGuideColorEpisode] = usePref('guide_color_episode', DEFAULT_GUIDE_COLOR_EPISODE);
@@ -797,6 +798,21 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
           </label>
           <span className="settings-toggle-label">
             Starting soon on other channels
+          </span>
+        </div>
+        <div className="settings-toggle-row">
+          <label className="settings-toggle">
+            <input
+              type="checkbox"
+              checked={featurePromo}
+              onChange={(e) => {
+                setFeaturePromo(e.target.checked);
+              }}
+            />
+            <span className="settings-toggle-slider" />
+          </label>
+          <span className="settings-toggle-label">
+            Coming up later (about once an hour)
           </span>
         </div>
       </div>

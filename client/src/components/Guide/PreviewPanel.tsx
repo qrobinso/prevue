@@ -130,6 +130,7 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
 
   const [promoOverlayEnabled] = usePref('promo_overlay', true);
   const [startingSoonEnabled] = usePref('starting_soon', true);
+  const [featureEnabled] = usePref('feature_promo', true);
 
   // Compute upcoming programs for promo overlay
   const upcomingPrograms = (() => {
@@ -1054,6 +1055,7 @@ export default function PreviewPanel({ channel, program, currentTime, streamingP
           isInterstitial={false}
           enabled={promoOverlayEnabled}
           startingSoonEnabled={startingSoonEnabled}
+          featureEnabled={featureEnabled}
           creditsVisible={false}
           scheduleByChannel={scheduleByChannel}
           channels={allChannels}

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback } from 'react';
 import type { ScheduleProgram } from '../../types';
 import { getCatchUpSummary } from '../../services/api';
 import { useNotifications } from '../../notifications';
@@ -21,14 +21,6 @@ const TRIGGER_DELAY_MS = 15_000; // Wait 15s before triggering LLM call
 const MIN_ELAPSED_MINUTES = 5; // Don't trigger if movie just started
 const AUTO_DISMISS_MS = 45_000;
 const MANUAL_COOLDOWN_MS = 60_000; // 1 minute between fresh LLM calls
-
-/** Inline spinner rendered as notification meta while loading. */
-function LoadingMeta() {
-  return React.createElement('div', { className: 'catch-up-loading' },
-    React.createElement('div', { className: 'catch-up-spinner' }),
-    React.createElement('span', { className: 'catch-up-loading-text' }, 'Getting you up to speed...')
-  );
-}
 
 /** Cached result for a program so we can re-show or refresh. */
 interface CachedResult {
@@ -54,33 +46,34 @@ export default function CatchUpOverlay({ program, channelId, manualTrigger, onMa
   // Called by NotificationScope when user explicitly dismisses (X, swipe, auto-dismiss)
   const handleUserDismiss = useCallback(() => {
     activeRef.current = false;
-  }, []);
+    hide(NOTIFICATION_ID); // unregister, or the scope would block it from showing again
+  }, [hide]);
 
   const showNotification = useCallback((prog: ScheduleProgram, summary: string) => {
     activeRef.current = true;
     show(NOTIFICATION_ID, NOTIFICATION_PRIORITY, {
-      label: 'WHAT DID I MISS',
-      labelColor: '#4fc3f7',
+      placement: 'left',
+      wrap: true,
+      label: 'What did I miss',
       title: prog.title,
       subtitle: summary,
       autoDismissMs: AUTO_DISMISS_MS,
       pauseOnHover: true,
       onDismiss: handleUserDismiss,
-      className: 'notifications-overlay--catch-up',
     });
   }, [show, handleUserDismiss]);
 
   const showLoading = useCallback((prog: ScheduleProgram) => {
     activeRef.current = true;
     show(NOTIFICATION_ID, NOTIFICATION_PRIORITY, {
-      label: 'WHAT DID I MISS',
-      labelColor: '#4fc3f7',
+      placement: 'left',
+      wrap: true,
+      label: 'What did I miss',
       title: prog.title,
-      meta: React.createElement(LoadingMeta),
+      subtitle: 'Getting you up to speed\u2026',
       autoDismissMs: 0,
       pauseOnHover: true,
       onDismiss: handleUserDismiss,
-      className: 'notifications-overlay--catch-up',
     });
   }, [show, handleUserDismiss]);
 
@@ -110,7 +103,8 @@ export default function CatchUpOverlay({ program, channelId, manualTrigger, onMa
         fetchedAt: Date.now(),
       };
 
-      showNotification(prog, summary);
+      // Dismissed, or moved to another program, while loading: keep it cached for M.
+      if (activeRef.current) showNotification(prog, summary);
     } catch (err) {
       console.warn('[CatchUp] Failed to fetch summary:', err);
       hide(NOTIFICATION_ID);
@@ -128,13 +122,13 @@ export default function CatchUpOverlay({ program, channelId, manualTrigger, onMa
     if (!catchUpEnabled) {
       activeRef.current = true;
       show(NOTIFICATION_ID, NOTIFICATION_PRIORITY, {
-        label: 'WHAT DID I MISS',
-        labelColor: '#4fc3f7',
+        placement: 'left',
+        wrap: true,
+        label: 'What did I miss',
         title: 'Feature not enabled',
         subtitle: 'Turn on "What Did I Miss" in Settings \u2192 AI to use this feature.',
         autoDismissMs: 5000,
         onDismiss: handleUserDismiss,
-        className: 'notifications-overlay--catch-up',
       });
       return;
     }

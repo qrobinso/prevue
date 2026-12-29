@@ -164,7 +164,7 @@ Short sentences, plain words, Hemingway-ish. Never says "you missed." Three to f
 - Subtitle and audio track selection overlay
 - Fullscreen, picture-in-picture, and video fit (contain/cover) modes
 - Info overlay with channel name, program title, time remaining, and next up
-- Promo overlay - periodic broadcast-style popups showing what's on, what's next, and what's starting soon on other channels. "Starting Soon" promos are clickable.
+- Broadcast-style promos in the guide preview and the player: now watching / up next (bottom left), starting soon on another channel (bottom right, click to tune), and an ad for something later on your channels about once an hour (bottom quarter). Each has its own toggle, and subtitles lift clear while one is showing.
 - Iconic scene notifications
 - "What Did I Miss" catch-up summaries
 - Sleep timer - press `T` or use player controls. Volume fades over the last 5 minutes, screen dims in the final 60 seconds, then a goodnight screen. Tap during wind-down to snooze.

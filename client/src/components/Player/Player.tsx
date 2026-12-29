@@ -218,6 +218,7 @@ export default function Player({ channel, program, onBack, onChannelUp, onChanne
   const [showCreditsOverlay, setShowCreditsOverlay] = useState(false);
   const [promoOverlayEnabled] = usePref('promo_overlay', true);
   const [startingSoonEnabled] = usePref('starting_soon', true);
+  const [featureEnabled] = usePref('feature_promo', true);
   const promoTriggerRef = useRef<PromoOverlayHandle | null>(null);
   const [catchUpTrigger, setCatchUpTrigger] = useState(false);
   const [showProgramInfo, setShowProgramInfo] = useState(false);
@@ -1557,7 +1558,7 @@ export default function Player({ channel, program, onBack, onChannelUp, onChanne
   }, [handleClick]);
 
   return (
-    <NotificationScope>
+    <>
     <div
       ref={playerContainerRef}
       className="player"
@@ -1565,6 +1566,8 @@ export default function Player({ channel, program, onBack, onChannelUp, onChanne
       onTouchStart={swipe.onTouchStart}
       onTouchEnd={swipe.onTouchEnd}
     >
+      {/* Inside .player so overlays still show when it goes browser-fullscreen */}
+      <NotificationScope>
       {/* Video element — shared video is reparented here */}
       {!isInterstitial && (
         <div ref={videoContainerRef} className="player-video-host" />
@@ -1689,6 +1692,7 @@ export default function Player({ channel, program, onBack, onChannelUp, onChanne
           isInterstitial={isInterstitial}
           enabled={promoOverlayEnabled}
           startingSoonEnabled={startingSoonEnabled}
+          featureEnabled={featureEnabled}
           creditsVisible={showCreditsOverlay}
           scheduleByChannel={scheduleByChannel}
           channels={allChannels}
@@ -2032,6 +2036,7 @@ export default function Player({ channel, program, onBack, onChannelUp, onChanne
       {sleepState && sleepState.dimOpacity > 0 && (
         <div className="sleep-timer-dim-overlay" style={{ opacity: sleepState.dimOpacity }} />
       )}
+      </NotificationScope>
     </div>
 
     {/* Sleep timer picker overlay */}
@@ -2046,6 +2051,6 @@ export default function Player({ channel, program, onBack, onChannelUp, onChanne
         onClose={() => setShowProgramInfo(false)}
       />
     )}
-    </NotificationScope>
+    </>
   );
 }

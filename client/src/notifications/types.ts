@@ -1,5 +1,3 @@
-import type { ReactNode } from 'react';
-
 // ── Toast ──────────────────────────────────────────
 export type ToastVariant = 'success' | 'error' | 'info' | 'warn';
 
@@ -23,24 +21,23 @@ export interface ConfirmOptions {
 
 // ── Overlay (bottom, priority-queued, view-scoped) ──
 export interface OverlayData {
+  /** Where it airs: this channel (left), another channel (right), or a bottom-quarter banner. */
+  placement: 'left' | 'right' | 'banner';
   label: string;
-  /** CSS color for the label text. */
-  labelColor?: string;
   title: string;
   subtitle?: string;
-  /** Optional extra content rendered below the subtitle (e.g. metadata chips). */
-  meta?: ReactNode;
-  /** Background image URL for a backdrop thumbnail. */
-  backdropUrl?: string;
-  /** CSS modifier class on the outer wrapper. */
-  className?: string;
+  /** Let the title and subtitle run over several lines (left placement). */
+  wrap?: boolean;
+  /** Solid colour block carrying a channel number, time or countdown. */
+  slab?: { top: string; main: string };
+  artUrl?: string;
   /** Auto-dismiss after this many ms. 0 = stay until dismissed. */
   autoDismissMs?: number;
   /** Pause auto-dismiss on mouse hover. */
   pauseOnHover?: boolean;
-  /** Called when the user explicitly dismisses (X button, swipe, auto-dismiss). */
+  /** Called when the overlay is dismissed (X button, swipe, auto-dismiss). */
   onDismiss?: () => void;
-  /** Make the bar clickable. */
+  /** Make the whole panel a button. */
   onClick?: () => void;
 }
 

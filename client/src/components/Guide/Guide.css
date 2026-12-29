@@ -176,7 +176,8 @@ html[data-preview-bg="white"] .preview-video-container {
 
 .preview-subtitle-overlay {
   position: absolute;
-  bottom: 40px;
+  bottom: max(40px, var(--snipe-lift, 0px));
+  transition: bottom 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
   left: 50%;
   transform: translateX(-50%);
   max-width: 85%;
@@ -447,6 +448,19 @@ html[data-preview-bg="white"] .preview-video-container {
 .preview-overlay.preview-overlay-hidden {
   opacity: 0;
   pointer-events: none;
+}
+
+/* While a promo is on air, the programme info gives way and the controls sit above it. */
+.preview-info { transition: opacity 0.3s; }
+.preview-panel:has(.snipe) .preview-info { opacity: 0; }
+.preview-panel:has(.snipe) .preview-right { margin-bottom: var(--snipe-lift, 0px); }
+
+/* Classic layout: info has its own panel, so keep it and air promos over the video only. */
+@media (min-width: 768px) and (min-height: 501px), (min-width: 1024px) {
+  .preview-panel-classic:has(.snipe) .preview-info { opacity: 1; }
+  .preview-panel-classic:has(.snipe) .preview-right { margin-bottom: 0; }
+  .preview-panel-classic .snipe-layer { left: 40%; }
+  .preview-panel-classic-left .snipe-layer { left: 0; right: 40%; }
 }
 
 
