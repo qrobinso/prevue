@@ -275,3 +275,26 @@ export function sanitizeRenditions(playlist: string): string {
     return out;
   }).join('\n');
 }
+
+/**
+ * Keep only the first variant of a master playlist (plus its renditions). For HDR sources
+ * Jellyfin appends "SDR" fallback variants whose segments don't match their label: the HEVC
+ * one is declared 8-bit SDR but delivers 10-bit PQ. hls.js prefers SDR variants on an SDR
+ * display, sets the decoder up for the label, and the picture freezes while audio plays on.
+ * The first variant is the one we asked for and pre-warm; browsers tone-map it themselves.
+ */
+export function keepFirstVariant(playlist: string): string {
+  let variants = 0;
+  let dropUri = false;
+  return playlist.split('\n').filter((line) => {
+    if (line.startsWith('#EXT-X-STREAM-INF:')) {
+      dropUri = ++variants > 1;
+      return !dropUri;
+    }
+    if (dropUri && line.trim() && !line.startsWith('#')) {
+      dropUri = false;
+      return false;
+    }
+    return true;
+  }).join('\n');
+}

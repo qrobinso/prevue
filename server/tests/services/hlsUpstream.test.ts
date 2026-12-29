@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   upstreamKey, stripClientAuthParams, injectStartOffset, segmentsAtOffset,
-  fetchUpstreamShared, peekUpstream, purgeUpstreamSession, clearUpstreamCache, sanitizeRenditions,
+  fetchUpstreamShared, peekUpstream, purgeUpstreamSession, clearUpstreamCache, sanitizeRenditions, keepFirstVariant,
 } from '../../src/services/hlsUpstream.js';
 
 const MEDIA_PLAYLIST = [
@@ -146,5 +146,29 @@ describe('sanitizeRenditions', () => {
 
   it('leaves playlists without renditions untouched', () => {
     expect(sanitizeRenditions(MEDIA_PLAYLIST)).toBe(MEDIA_PLAYLIST);
+  });
+});
+
+describe('keepFirstVariant', () => {
+  it("drops Jellyfin's mislabelled SDR fallbacks for an HDR source", () => {
+    const hdr = [
+      '#EXTM3U',
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="/s.m3u8"',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1,VIDEO-RANGE=PQ,CODECS="hvc1.2.4.L153.B0,mp4a.40.2",SUBTITLES="subs"',
+      'main.m3u8?AllowVideoStreamCopy=true',
+    ];
+    const fallbacks = [
+      '#EXT-X-STREAM-INF:BANDWIDTH=1,VIDEO-RANGE=SDR,CODECS="hvc1.1.4.L120.B0,mp4a.40.2",SUBTITLES="subs"',
+      'main.m3u8?VideoCodec=hevc',
+      '#EXT-X-STREAM-INF:BANDWIDTH=1,VIDEO-RANGE=SDR,CODECS="avc1.424029,mp4a.40.2",SUBTITLES="subs"',
+      'main.m3u8?VideoCodec=h264',
+    ];
+    expect(keepFirstVariant([...hdr, ...fallbacks].join('\n'))).toBe(hdr.join('\n'));
+  });
+
+  it('leaves single-variant and media playlists untouched', () => {
+    const single = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nmain.m3u8\n';
+    expect(keepFirstVariant(single)).toBe(single);
+    expect(keepFirstVariant(MEDIA_PLAYLIST)).toBe(MEDIA_PLAYLIST);
   });
 });

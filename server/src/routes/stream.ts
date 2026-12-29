@@ -8,7 +8,7 @@ import * as queries from '../db/queries.js';
 import { isRatingWithinCeiling } from '../utils/ratingCeiling.js';
 import {
   fetchUpstreamShared, fetchWithHeaderTimeout, peekUpstream, purgeUpstreamSession, upstreamKey,
-  stripClientAuthParams, injectStartOffset, segmentsAtOffset, sanitizeRenditions, CLIENT_AUTH_PARAMS,
+  stripClientAuthParams, injectStartOffset, segmentsAtOffset, sanitizeRenditions, keepFirstVariant, CLIENT_AUTH_PARAMS,
   PREWARM_TEXT_TTL_MS, PREWARM_BINARY_TTL_MS,
 } from '../services/hlsUpstream.js';
 
@@ -1036,7 +1036,8 @@ async function handleJellyfinStream(provider: MediaProvider, itemId: string, req
 
   // Rewrite internal URLs to route through our proxy with session info
   const body = response.text ?? '';
-  const rewrittenMaster = sanitizeRenditions(rewriteM3u8Urls(body, `/Videos/${itemId}/`, playSessionId, deviceId, token));
+  let rewrittenMaster = sanitizeRenditions(rewriteM3u8Urls(body, `/Videos/${itemId}/`, playSessionId, deviceId, token));
+  if (req.query.native !== '1') rewrittenMaster = keepFirstVariant(rewrittenMaster);
 
   // Make sure the live segment is being produced (a no-op if /api/playback already warmed it).
   void warmJellyfinStart(provider, itemId, params, offsetSec).catch(() => {});
