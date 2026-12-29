@@ -34,6 +34,47 @@ export abstract class AbstractMediaProvider implements MediaProvider {
   abstract getItemDetails(itemId: string): Promise<{ overview: string | null; genres?: string[]; communityRating?: number; audienceRating?: number; ratingImage?: string; audienceRatingImage?: string; studios?: string[]; cast?: string[] }>;
   abstract getItemDurationMs(item: MediaItem): number;
 
+  private suspiciousCount: number | null = null;
+
+  /**
+   * Replace the cached library with a finished sync. Refuses one that lost more than half the
+   * library, unless a second sync finds the same; an empty one is never accepted over real data.
+   */
+  protected commitLibrary(server: ServerConfig, items: MediaItem[]): MediaItem[] {
+    if (this.getActiveServer()?.id !== server.id) {
+      console.log(`[Library] Server ${server.id} is no longer active, discarding its sync`);
+      return [];
+    }
+    const previous = queries.countCachedLibrary(this.db, server.id);
+    const suspicious = previous > 0 && items.length < previous / 2;
+    if (suspicious && (items.length === 0 || this.suspiciousCount !== items.length)) {
+      this.suspiciousCount = items.length;
+      throw new Error(
+        `Library went from ${previous} to ${items.length} items, so the old one was kept. Sync again if this is right.`
+      );
+    }
+    this.suspiciousCount = null;
+
+    this.libraryItems.clear();
+    for (const item of items) this.libraryItems.set(item.Id, item);
+
+    // The server may have been removed while syncing
+    if (!queries.getServerById(this.db, server.id)) {
+      console.error(`[Library] Server ${server.id} no longer exists, skipping database cache`);
+      return items;
+    }
+    try {
+      this.db.transaction(() => {
+        queries.clearLibraryCache(this.db, server.id);
+        for (const item of items) queries.upsertLibraryItem(this.db, item.Id, server.id, item);
+      })();
+    } catch (err) {
+      // The in-memory cache still works
+      console.error('[Library] Failed to cache library in database:', err);
+    }
+    return items;
+  }
+
   getLibraryItems(): MediaItem[] {
     if (this.libraryItems.size === 0) {
       const server = this.getActiveServer();
@@ -55,21 +96,6 @@ export abstract class AbstractMediaProvider implements MediaProvider {
     return this.getLibraryItems().filter(
       item => item.Genres?.some(g => g.toLowerCase() === genre.toLowerCase())
     );
-  }
-
-  getItemsWithGenre(canonicalGenre: string, alternateNames: string[] = []): MediaItem[] {
-    const matchNames = [canonicalGenre, ...alternateNames].map(n => n.toLowerCase());
-    return this.getLibraryItems().filter(item =>
-      (item.Genres || []).some(g => matchNames.includes(g.toLowerCase()))
-    );
-  }
-
-  getItemsWithLeadGenre(canonicalGenre: string, alternateNames: string[] = []): MediaItem[] {
-    const matchNames = [canonicalGenre, ...alternateNames].map(n => n.toLowerCase());
-    return this.getLibraryItems().filter(item => {
-      const lead = (item.Genres || [])[0];
-      return lead != null && matchNames.includes(lead.toLowerCase());
-    });
   }
 
   getGenres(): Map<string, MediaItem[]> {

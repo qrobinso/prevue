@@ -20,7 +20,7 @@ export type ChannelPresetCategory =
   | 'content_type'    // Content type (Movies Only, TV Only, Short Block)
   | 'audience'        // Audience rating (Kids, Family, Adults Only)
   | 'behavioral'      // Smart/behavioral (Unwatched, Favorites, Continue Watching)
-  | 'thematic'        // Curated themes (Award Winners, Holiday, Director)
+  | 'thematic'        // Curated themes (Holiday, Documentary, Anime)
   | 'format'          // Format-driven (Anthology, Marathon, Shuffle)
   | 'cast'            // Cast & Crew (Directors, Lead Actors)
   | 'genre'           // Legacy genre category (may be removed)
@@ -83,10 +83,10 @@ export interface ChannelFilter {
   // Collection filter
   collectionId?: string;  // Collection/BoxSet ID
   playlistId?: string;    // Playlist ID
+  mergedFrom?: string[]; // Groups pooled into this channel because each was too small alone
   
   // Special modes
   shuffleMode?: boolean;
-  marathonMode?: boolean;  // Play series in order
   anthologyMode?: boolean;  // One episode per series
 }
 

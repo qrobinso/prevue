@@ -9,6 +9,7 @@ function createMockJellyfin(items: MediaItem[]) {
   for (const item of items) itemMap.set(item.Id, item);
 
   return {
+    getLibraryItems: () => items,
     getItem: (id: string) => itemMap.get(id),
     getItemDurationMs: (item: MediaItem) =>
       item.RunTimeTicks ? Math.round(item.RunTimeTicks / 10000) : 0,

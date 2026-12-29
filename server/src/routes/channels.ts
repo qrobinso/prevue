@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import * as queries from '../db/queries.js';
 import type { ChannelManager } from '../services/ChannelManager.js';
 import type { ScheduleEngine } from '../services/ScheduleEngine.js';
+import { exclusive, syncAndRemap } from '../services/LibraryRefresh.js';
 import { AIService, DEFAULT_AI_MODEL } from '../services/AIService.js';
 import type { MediaProvider } from '../services/MediaProvider.js';
 import { broadcast } from '../websocket/index.js';
@@ -249,7 +250,7 @@ channelRoutes.put('/:id/ai-refresh', async (req: Request, res: Response) => {
 
     // Update channel items with fresh AI results
     const updated = queries.updateChannel(db, id, { item_ids: aiResult.item_ids });
-    (scheduleEngine as ScheduleEngine).regenerateForChannel(id);
+    await (scheduleEngine as ScheduleEngine).regenerateForChannel(id);
     const { triggerIconicSceneGeneration: triggerIconic } = req.app.locals;
     if (typeof triggerIconic === 'function') triggerIconic();
 
@@ -260,7 +261,7 @@ channelRoutes.put('/:id/ai-refresh', async (req: Request, res: Response) => {
 });
 
 // PUT /api/channels/:id - Update channel
-channelRoutes.put('/:id', (req: Request, res: Response) => {
+channelRoutes.put('/:id', async (req: Request, res: Response) => {
   try {
     const { db, scheduleEngine, triggerIconicSceneGeneration: triggerIconic } = req.app.locals;
     const id = parseInt(req.params.id as string, 10);
@@ -275,7 +276,7 @@ channelRoutes.put('/:id', (req: Request, res: Response) => {
 
     // Regenerate schedule if items changed
     if (item_ids) {
-      (scheduleEngine as ScheduleEngine).regenerateForChannel(id);
+      await (scheduleEngine as ScheduleEngine).regenerateForChannel(id);
       if (typeof triggerIconic === 'function') triggerIconic();
     }
 
@@ -472,7 +473,7 @@ channelRoutes.put('/ai/config', (req: Request, res: Response) => {
 });
 
 // POST /api/channels/regenerate - Regenerate channels (presets or auto/genre-based)
-channelRoutes.post('/regenerate', async (req: Request, res: Response) => {
+channelRoutes.post('/regenerate', (req: Request, res: Response) => exclusive(async () => {
   try {
     const { channelManager, scheduleEngine, wss, db, mediaProvider, triggerIconicSceneGeneration: triggerIconic } = req.app.locals;
     const { force_sync = false } = req.body ?? {};
@@ -484,23 +485,12 @@ channelRoutes.post('/regenerate', async (req: Request, res: Response) => {
       const provider = mediaProvider as MediaProvider;
       broadcast(wss, { type: 'generation:progress', payload: { step: 'syncing', message: 'Refreshing library from media server...' } });
       console.log('[Channels] Force sync requested for /regenerate');
-      await provider.syncLibrary((message) => {
+      await syncAndRemap({ db, provider }, (message) => {
         broadcast(wss, { type: 'generation:progress', payload: { step: 'syncing', message } });
       });
-      queries.setSetting(db, 'last_library_sync', new Date().toISOString());
     }
 
-    // Check if we have saved preset selections
-    const selectedPresets = queries.getSetting(db, 'selected_presets') as string[] | undefined;
-
-    let channels;
-    if (selectedPresets && selectedPresets.length > 0) {
-      // Use preset-based generation
-      channels = await (channelManager as ChannelManager).generateChannelsFromPresets(selectedPresets);
-    } else {
-      // Fall back to genre-based auto generation
-      channels = await (channelManager as ChannelManager).autoGenerateChannels();
-    }
+    const channels = await (channelManager as ChannelManager).regenerate();
 
     await (scheduleEngine as ScheduleEngine).generateAllSchedules();
     broadcast(wss, { type: 'channels:regenerated', payload: { count: channels.length } });
@@ -509,7 +499,7 @@ channelRoutes.post('/regenerate', async (req: Request, res: Response) => {
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
-});
+}));
 
 // GET /api/channels/genres - Get available genres
 channelRoutes.get('/genres', (req: Request, res: Response) => {
@@ -597,7 +587,7 @@ channelRoutes.get('/selected-presets', (req: Request, res: Response) => {
 });
 
 // POST /api/channels/generate - Generate channels from selected presets
-channelRoutes.post('/generate', async (req: Request, res: Response) => {
+channelRoutes.post('/generate', (req: Request, res: Response) => exclusive(async () => {
   try {
     const { channelManager, scheduleEngine, wss, db, mediaProvider, triggerIconicSceneGeneration: triggerIconic } = req.app.locals;
     const { preset_ids, force_sync = false } = req.body;
@@ -629,7 +619,7 @@ channelRoutes.post('/generate', async (req: Request, res: Response) => {
       const reason = force_sync ? 'Force sync requested' : 'No library data';
       broadcast(wss, { type: 'generation:progress', payload: { step: 'syncing', message: 'Syncing library from Jellyfin...' } });
       console.log(`[Channels] ${reason} - syncing from Jellyfin...`);
-      await provider.syncLibrary((message) => {
+      await syncAndRemap({ db, provider }, (message) => {
         broadcast(wss, { type: 'generation:progress', payload: { step: 'syncing', message } });
       });
     } else {
@@ -658,7 +648,7 @@ channelRoutes.post('/generate', async (req: Request, res: Response) => {
     broadcast(wssError, { type: 'generation:progress', payload: { step: 'error', message: (err as Error).message } });
     res.status(500).json({ error: (err as Error).message });
   }
-});
+}));
 
 // GET /api/channels/settings - Get channel generation settings
 channelRoutes.get('/settings', (req: Request, res: Response) => {

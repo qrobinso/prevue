@@ -11,6 +11,21 @@ import { ticksToMs, msToTicks } from '../utils/time.js';
 import { isHdrMediaSource } from '../utils/hdr.js';
 import { randomUUID } from 'crypto';
 
+/** Jellyfin leaves most episode metadata on the series; fill in only what an episode lacks. */
+function inheritSeriesMetadata(episodes: MediaItem[], series: MediaItem[]): void {
+  const byId = new Map(series.map(s => [s.Id, s]));
+  for (const ep of episodes) {
+    const parent = ep.SeriesId ? byId.get(ep.SeriesId) : undefined;
+    if (!parent) continue;
+    if (!ep.OfficialRating || ep.OfficialRating.trim().toLowerCase() === 'not rated') {
+      ep.OfficialRating = parent.OfficialRating ?? ep.OfficialRating;
+    }
+    if (!ep.Genres?.length) ep.Genres = parent.Genres;
+    if (!ep.Studios?.length) ep.Studios = parent.Studios;
+    ep.CommunityRating ??= parent.CommunityRating;
+  }
+}
+
 export class JellyfinClient extends AbstractMediaProvider {
   readonly providerType = 'jellyfin' as const;
   readonly capabilities = { supportsMediaSegments: true, supportsServerDiscovery: true, supportsReAuth: true };
@@ -184,12 +199,16 @@ export class JellyfinClient extends AbstractMediaProvider {
 
     console.log(`[Jellyfin] Syncing library for server ${server.id} (${server.name})...`);
 
-    // Fetch movies and episodes in parallel
+    // A failed fetch rejects the whole sync, so the previous cache stays intact.
     onProgress?.('Fetching movies and episodes...');
-    const [movies, episodes] = await Promise.all([
+    const [movies, episodes, series] = await Promise.all([
       this.fetchItems('Movie', onProgress, signal),
       this.fetchItems('Episode', onProgress, signal),
-    ]);
+      this.fetchItems('Series', onProgress, signal),
+    ]).catch((err): BaseItemDto[][] => {
+      if (signal.aborted) return [[], [], []];
+      throw err;
+    });
 
     // Cancelled mid-sync: return without touching the in-memory or DB caches —
     // partial data must not replace a complete previous sync.
@@ -198,40 +217,14 @@ export class JellyfinClient extends AbstractMediaProvider {
       return [];
     }
 
-    const allItems = [...movies, ...episodes];
-
-    // Cache in memory
-    this.libraryItems.clear();
-    for (const item of allItems) {
-      this.libraryItems.set(item.Id!, item as MediaItem);
-    }
-
-    // Cache in database - verify server still exists before inserting
-    const serverStillExists = queries.getServerById(this.db, server.id);
-    if (!serverStillExists) {
-      console.error(`[Jellyfin] Server ${server.id} no longer exists, skipping database cache`);
-      return allItems as MediaItem[];
-    }
-
-    try {
-      const insertAll = this.db.transaction(() => {
-        queries.clearLibraryCache(this.db, server.id);
-        for (const item of allItems) {
-          queries.upsertLibraryItem(this.db, item.Id!, server.id, item);
-        }
-      });
-      insertAll();
-    } catch (err) {
-      console.error(`[Jellyfin] Failed to cache library in database:`, err);
-      // Continue - in-memory cache still works
-    }
-
+    inheritSeriesMetadata(episodes as MediaItem[], series as MediaItem[]);
+    const items = this.commitLibrary(server, [...movies, ...episodes] as MediaItem[]);
     console.log(`[Jellyfin] Synced ${movies.length} movies and ${episodes.length} episodes`);
-    return allItems as MediaItem[];
+    return items;
   }
 
   private async fetchItems(
-    itemType: string,
+    itemType: 'Movie' | 'Episode' | 'Series',
     onProgress?: (message: string) => void,
     syncSignal?: AbortSignal
   ): Promise<BaseItemDto[]> {
@@ -253,7 +246,7 @@ export class JellyfinClient extends AbstractMediaProvider {
       const response = await itemsApi.getItems(
         {
           userId,  // Required for user-specific data (favorites, watch status)
-          includeItemTypes: [itemType as 'Movie' | 'Episode'],
+          includeItemTypes: [itemType],
           recursive: true,
           fields: [
             'Genres',
@@ -296,7 +289,7 @@ export class JellyfinClient extends AbstractMediaProvider {
       const countResponse = await itemsApi.getItems(
         {
           userId,
-          includeItemTypes: [itemType as 'Movie' | 'Episode'],
+          includeItemTypes: [itemType],
           recursive: true,
           limit: 0,
           enableTotalRecordCount: true,
@@ -317,15 +310,10 @@ export class JellyfinClient extends AbstractMediaProvider {
 
     // Count unknown (older server): fetch the first page alone to learn the total.
     if (total == null) {
-      try {
-        const first = await fetchPageWithRetry(0);
-        pages[0] = first.items;
-        fetchedCount = first.items.length;
-        total = first.total || first.items.length;
-      } catch (err) {
-        console.error(`[Jellyfin] First ${itemType} page failed:`, (err as Error)?.message);
-        return [];
-      }
+      const first = await fetchPageWithRetry(0);
+      pages[0] = first.items;
+      fetchedCount = first.items.length;
+      total = first.total || first.items.length;
     }
 
     const pageStarts: number[] = [];
@@ -346,10 +334,8 @@ export class JellyfinClient extends AbstractMediaProvider {
           console.log(`[Jellyfin] Received ${result.items.length} ${itemType}s (${fetchedCount}/${total})`);
           onProgress?.(`Fetching ${itemType.toLowerCase()}s: ${fetchedCount}/${total}`);
         } catch (err) {
-          if (!syncSignal?.aborted) {
-            console.error(`[Jellyfin] ${itemType} page at ${start} failed after retry:`, (err as Error)?.message);
-          }
-          pages[start / PAGE_SIZE] = [];
+          if (syncSignal?.aborted) return;
+          throw new Error(`Fetching ${itemType} items at ${start} failed: ${(err as Error)?.message}`);
         }
       }
     };

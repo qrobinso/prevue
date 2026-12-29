@@ -8,15 +8,15 @@ const __dirname = path.dirname(__filename);
 
 let db: Database.Database;
 
-export function initDatabase(): Database.Database {
-  const dataDir = process.env.DATA_DIR || path.join(__dirname, '../../../data');
-
-  // Ensure data directory exists
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+/** Opens the live database unless a path is given; scripts should pass ':memory:'. */
+export function initDatabase(dbPath?: string): Database.Database {
+  if (!dbPath) {
+    const dataDir = process.env.DATA_DIR || path.join(__dirname, '../../../data');
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    dbPath = path.join(dataDir, 'prevue.db');
   }
-
-  const dbPath = path.join(dataDir, 'prevue.db');
   db = new Database(dbPath);
 
   // Enable WAL mode for better concurrent read performance

@@ -70,8 +70,6 @@ export interface MediaProvider {
   getItemDetails(itemId: string): Promise<{ overview: string | null; genres?: string[]; communityRating?: number; studios?: string[]; cast?: string[] }>;
   getItemDurationMs(item: MediaItem): number;
   getItemsByGenre(genre: string): MediaItem[];
-  getItemsWithGenre(canonicalGenre: string, alternateNames?: string[]): MediaItem[];
-  getItemsWithLeadGenre(canonicalGenre: string, alternateNames?: string[]): MediaItem[];
   getGenres(): Map<string, MediaItem[]>;
   getCollections(): Promise<{ id: string; name: string; items: MediaItem[] }[]>;
   getPlaylists(): Promise<{ id: string; name: string; items: MediaItem[] }[]>;

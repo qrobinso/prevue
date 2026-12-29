@@ -10,7 +10,7 @@ import { readFileSync } from 'fs';
 import { createServer } from 'http';
 import Bonjour from 'bonjour-service';
 import { initDatabase } from './db/index.js';
-import { initWebSocket } from './websocket/index.js';
+import { initWebSocket, broadcast } from './websocket/index.js';
 import { channelRoutes } from './routes/channels.js';
 import { scheduleRoutes } from './routes/schedule.js';
 import { playbackRoutes } from './routes/playback.js';
@@ -22,6 +22,7 @@ import { createProvider } from './services/providerFactory.js';
 import type { MediaProvider } from './services/MediaProvider.js';
 import { ScheduleEngine } from './services/ScheduleEngine.js';
 import { ChannelManager } from './services/ChannelManager.js';
+import { syncAndRefresh } from './services/LibraryRefresh.js';
 import { MetricsService } from './services/MetricsService.js';
 import { AIService } from './services/AIService.js';
 import { IconicSceneService } from './services/IconicSceneService.js';
@@ -267,6 +268,14 @@ server.listen(PORT, '0.0.0.0', () => {
   });
 });
 
+/** Sync the library, bring channels and schedules in line, and tell open guides if anything moved. */
+async function refreshLibrary(): Promise<void> {
+  const { changed } = await syncAndRefresh({ db, provider: mediaProvider, channelManager, scheduleEngine });
+  if (changed) {
+    broadcast(wss, { type: 'channels:regenerated', payload: { count: queries.getAllChannels(db).length } });
+  }
+}
+
 async function bootSequence() {
   try {
     const hasServer = mediaProvider.getActiveServer();
@@ -284,7 +293,10 @@ async function bootSequence() {
     }
 
     console.log(`[Prevue] Syncing ${providerName} library...`);
-    await mediaProvider.syncLibrary();
+    await refreshLibrary().catch(err => {
+      // Last sync's library is still cached, so carry on with that
+      console.error('[Prevue] Library sync failed:', err);
+    });
 
     // Only auto-generate channels if none exist (preserve user's preset selections)
     const existingChannels = db.prepare('SELECT COUNT(*) as count FROM channels').get() as { count: number };
@@ -341,8 +353,7 @@ async function bootSequence() {
     librarySyncRunning = true;
     try {
       console.log('[Prevue] Periodic library sync (refresh watch state)...');
-      await mediaProvider.syncLibrary();
-      queries.setSetting(db, 'last_library_sync', new Date().toISOString());
+      await refreshLibrary();
     } catch (err) {
       console.error('[Prevue] Periodic library sync failed:', err);
     } finally {

@@ -1,5 +1,5 @@
 import type Database from 'better-sqlite3';
-import type { ServerConfig, Channel, ChannelParsed, ChannelFilter, ScheduleBlock, ScheduleBlockParsed, IconicScene, HiddenGem, Profile, ProfileParsed } from '../types/index.js';
+import type { ServerConfig, Channel, ChannelParsed, ChannelFilter, ScheduleBlock, ScheduleBlockParsed, ScheduleProgram, IconicScene, HiddenGem, Profile, ProfileParsed } from '../types/index.js';
 
 // ─── Servers ──────────────────────────────────────────────
 
@@ -155,13 +155,16 @@ export function createChannel(
 export function updateChannel(
   db: Database.Database,
   id: number,
-  data: Partial<Pick<ChannelParsed, 'name' | 'item_ids' | 'sort_order' | 'number'>>
+  data: Partial<Pick<ChannelParsed, 'name' | 'item_ids' | 'sort_order' | 'number' | 'preset_id' | 'filter' | 'type'>>
 ): ChannelParsed | undefined {
   const fields: string[] = [];
   const values: unknown[] = [];
 
   if (data.name !== undefined) { fields.push('name = ?'); values.push(data.name); }
   if (data.item_ids !== undefined) { fields.push('item_ids = ?'); values.push(JSON.stringify(data.item_ids)); }
+  if (data.preset_id !== undefined) { fields.push('preset_id = ?'); values.push(data.preset_id); }
+  if (data.type !== undefined) { fields.push('type = ?'); values.push(data.type); }
+  if (data.filter !== undefined) { fields.push('filter = ?'); values.push(data.filter && JSON.stringify(data.filter)); }
   if (data.sort_order !== undefined) { fields.push('sort_order = ?'); values.push(data.sort_order); }
   if (data.number !== undefined) { fields.push('number = ?'); values.push(data.number); }
 
@@ -177,16 +180,8 @@ export function deleteChannel(db: Database.Database, id: number): boolean {
   return result.changes > 0;
 }
 
-export function deleteAutoChannels(db: Database.Database): void {
-  db.prepare("DELETE FROM channels WHERE type = 'auto'").run();
-}
-
 export function deletePresetChannels(db: Database.Database): void {
   db.prepare("DELETE FROM channels WHERE type = 'preset'").run();
-}
-
-export function deleteAutoAndPresetChannels(db: Database.Database): void {
-  db.prepare("DELETE FROM channels WHERE type IN ('auto', 'preset')").run();
 }
 
 // ─── Channel Schedule Metadata ────────────────────────────
@@ -252,6 +247,14 @@ export function getCurrentAndNextBlocks(
   return rows.map(parseScheduleBlock);
 }
 
+/** Every block of a channel that has not finished airing. */
+export function getUnfinishedBlocks(db: Database.Database, channelId: number, now: string): ScheduleBlockParsed[] {
+  const rows = db.prepare(
+    'SELECT * FROM schedule_blocks WHERE channel_id = ? AND block_end > ? ORDER BY block_start'
+  ).all(channelId, now) as ScheduleBlock[];
+  return rows.map(parseScheduleBlock);
+}
+
 export function getAllCurrentBlocks(db: Database.Database, now: string): ScheduleBlockParsed[] {
   const rows = db.prepare(
     `SELECT * FROM schedule_blocks
@@ -282,6 +285,41 @@ export function upsertScheduleBlock(
   return getScheduleBlock(db, channelId, blockStart)!;
 }
 
+export function deleteScheduleBlock(db: Database.Database, id: number): void {
+  db.prepare('DELETE FROM schedule_blocks WHERE id = ?').run(id);
+}
+
+/** Point channels and saved schedules at new item IDs after the media server reissued them. */
+export function remapItemIds(db: Database.Database, remap: Map<string, string>): void {
+  const renamed = (id: string) => remap.get(id) ?? id;
+  const renamedUrl = (url: string | null | undefined) =>
+    url && url.replace(/^(\/api\/images\/)([^/]+)/, (_, prefix: string, id: string) => prefix + renamed(id));
+
+  db.transaction(() => {
+    for (const channel of getAllChannels(db)) {
+      if (channel.item_ids.some(id => remap.has(id))) {
+        updateChannel(db, channel.id, { item_ids: channel.item_ids.map(renamed) });
+      }
+    }
+    const save = db.prepare('UPDATE schedule_blocks SET programs = ? WHERE id = ?');
+    // One block at a time: a month of schedules is too much to hold in memory at once
+    const blockIds = db.prepare('SELECT id FROM schedule_blocks').pluck().all() as number[];
+    const load = db.prepare('SELECT programs FROM schedule_blocks WHERE id = ?').pluck();
+    for (const id of blockIds) {
+      const programs = JSON.parse(load.get(id) as string) as ScheduleProgram[];
+      if (!programs.some(p => remap.has(p.media_item_id))) continue;
+      save.run(JSON.stringify(programs.map(p => ({
+        ...p,
+        media_item_id: renamed(p.media_item_id),
+        backdrop_url: renamedUrl(p.backdrop_url),
+        guide_url: renamedUrl(p.guide_url),
+        thumbnail_url: renamedUrl(p.thumbnail_url),
+        banner_url: renamedUrl(p.banner_url),
+      }))), id);
+    }
+  })();
+}
+
 export function deleteScheduleBlocksForChannel(db: Database.Database, channelId: number): void {
   db.prepare('DELETE FROM schedule_blocks WHERE channel_id = ?').run(channelId);
 }
@@ -306,34 +344,24 @@ export function getAllScheduleBlocksInRange(
   return rows.map(parseScheduleBlock);
 }
 
-/**
- * Get item IDs scheduled for a channel in blocks overlapping a time range.
- * Used to avoid reusing the same programs within a 24-hour period.
- */
-export function getItemIdsScheduledInRangeForChannel(
-  db: Database.Database,
-  channelId: number,
-  rangeStart: string,
-  rangeEnd: string
-): Set<string> {
-  const blocks = db.prepare(
-    `SELECT * FROM schedule_blocks 
-     WHERE channel_id = ? AND block_start < ? AND block_end > ?`
-  ).all(channelId, rangeEnd, rangeStart) as ScheduleBlock[];
+/** What was watched since a time, on any profile. */
+export function getWatchedItems(
+  db: Database.Database, since: string
+): Pick<WatchSession, 'item_id' | 'started_at' | 'duration_seconds'>[] {
+  return db.prepare(
+    `SELECT item_id, started_at, duration_seconds FROM watch_sessions
+     WHERE item_id IS NOT NULL AND datetime(started_at) >= datetime(?)`
+  ).all(since) as Pick<WatchSession, 'item_id' | 'started_at' | 'duration_seconds'>[];
+}
 
-  const itemIds = new Set<string>();
-  for (const block of blocks) {
-    const parsed = parseScheduleBlock(block);
-    for (const prog of parsed.programs) {
-      // Trailers reference a source item but don't air it — excluding them prevents
-      // a "Now Playing trailer for Inception" entry from blocking Inception itself
-      // from airing in the cooldown window.
-      if (prog.media_item_id && prog.type === 'program') {
-        itemIds.add(prog.media_item_id);
-      }
-    }
-  }
-  return itemIds;
+/** Programs a channel aired between two times, oldest first. */
+export function getAiredPrograms(db: Database.Database, channelId: number, from: string, to: string): ScheduleProgram[] {
+  const blocks = db.prepare(
+    'SELECT programs FROM schedule_blocks WHERE channel_id = ? AND block_start < ? AND block_end > ? ORDER BY block_start'
+  ).pluck().all(channelId, to, from) as string[];
+  // Trailers and interstitials point at items without airing them
+  return blocks.flatMap(b => JSON.parse(b) as ScheduleProgram[])
+    .filter(p => p.type === 'program' && p.start_time < to && p.end_time > from);
 }
 
 // ─── Settings ─────────────────────────────────────────────
@@ -363,6 +391,10 @@ export function getAllSettings(db: Database.Database): Record<string, unknown> {
 export function getCachedLibrary(db: Database.Database, serverId: number): unknown[] {
   const rows = db.prepare('SELECT data FROM library_cache WHERE server_id = ?').all(serverId) as { data: string }[];
   return rows.map(r => JSON.parse(r.data));
+}
+
+export function countCachedLibrary(db: Database.Database, serverId: number): number {
+  return db.prepare('SELECT COUNT(*) FROM library_cache WHERE server_id = ?').pluck().get(serverId) as number;
 }
 
 export function upsertLibraryItem(db: Database.Database, id: string, serverId: number, data: unknown): void {

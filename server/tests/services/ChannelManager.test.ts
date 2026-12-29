@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3';
 import { createTestDb, createMockMovieLibrary, createMockEpisodeSeries } from '../helpers/setup.js';
 import { ChannelManager } from '../../src/services/ChannelManager.js';
 import { ScheduleEngine } from '../../src/services/ScheduleEngine.js';
+import { CHANNEL_PRESETS } from '../../src/data/channelPresets.js';
 import * as queries from '../../src/db/queries.js';
 import type { MediaItem } from '../../src/types/index.js';
 
@@ -15,12 +16,6 @@ function createMockJellyfin(items: MediaItem[]) {
     getItemDurationMs: (item: MediaItem) =>
       item.RunTimeTicks ? Math.round(item.RunTimeTicks / 10000) : 0,
     getLibraryItems: () => items,
-    getItemsWithGenre: (canonicalGenre: string, alternateNames: string[] = []) => {
-      const matchNames = [canonicalGenre, ...alternateNames].map(n => n.toLowerCase());
-      return items.filter(item =>
-        (item.Genres || []).some(g => matchNames.includes(g.toLowerCase()))
-      );
-    },
     getGenres: () => {
       const genres = new Map<string, MediaItem[]>();
       for (const item of items) {
@@ -44,16 +39,16 @@ describe('ChannelManager', () => {
 
   describe('autoGenerateChannels', () => {
     it('should create channels for genres with enough content', async () => {
-      const movies = createMockMovieLibrary(5, 'Action'); // 5 * 2h = 10h > 4h minimum
+      const movies = createMockMovieLibrary(10, 'Action'); // 10 * 2h = 20h > 4h minimum
       const mockJf = createMockJellyfin(movies);
       const engine = new ScheduleEngine(db, mockJf);
       const manager = new ChannelManager(db, mockJf, engine);
 
       const channels = await manager.autoGenerateChannels();
       expect(channels.length).toBe(1);
-      expect(channels[0].name).toBe('Action');
-      expect(channels[0].type).toBe('auto');
-      expect(channels[0].item_ids).toHaveLength(5);
+      expect(channels[0].name).toBe('Action Movies');
+      expect(channels[0].type).toBe('preset');
+      expect(channels[0].item_ids).toHaveLength(10);
     });
 
     it('should skip genres with insufficient content', async () => {
@@ -68,8 +63,8 @@ describe('ChannelManager', () => {
     });
 
     it('should create multiple genre channels', async () => {
-      const actionMovies = createMockMovieLibrary(5, 'Action');
-      const comedyMovies = createMockMovieLibrary(5, 'Comedy');
+      const actionMovies = createMockMovieLibrary(10, 'Action');
+      const comedyMovies = createMockMovieLibrary(10, 'Comedy');
       const allMovies = [...actionMovies, ...comedyMovies];
 
       const mockJf = createMockJellyfin(allMovies);
@@ -79,11 +74,11 @@ describe('ChannelManager', () => {
       const channels = await manager.autoGenerateChannels();
       expect(channels.length).toBe(2);
       const names = channels.map(c => c.name).sort();
-      expect(names).toEqual(['Action', 'Comedy']);
+      expect(names).toEqual(['Action Movies', 'Comedy Movies']);
     });
 
-    it('should replace existing auto channels on regeneration', async () => {
-      const movies = createMockMovieLibrary(5, 'Action');
+    it('should replace existing generated channels on regeneration', async () => {
+      const movies = createMockMovieLibrary(10, 'Action');
       const mockJf = createMockJellyfin(movies);
       const engine = new ScheduleEngine(db, mockJf);
       const manager = new ChannelManager(db, mockJf, engine);
@@ -99,7 +94,7 @@ describe('ChannelManager', () => {
     });
 
     it('should not delete custom channels on auto-regeneration', async () => {
-      const movies = createMockMovieLibrary(5, 'Action');
+      const movies = createMockMovieLibrary(10, 'Action');
       const mockJf = createMockJellyfin(movies);
       const engine = new ScheduleEngine(db, mockJf);
       const manager = new ChannelManager(db, mockJf, engine);
@@ -114,8 +109,8 @@ describe('ChannelManager', () => {
     });
 
     it('should respect genre deny filter', async () => {
-      const action = createMockMovieLibrary(5, 'Action');
-      const comedy = createMockMovieLibrary(5, 'Comedy');
+      const action = createMockMovieLibrary(10, 'Action');
+      const comedy = createMockMovieLibrary(10, 'Comedy');
       const mockJf = createMockJellyfin([...action, ...comedy]);
       const engine = new ScheduleEngine(db, mockJf);
       const manager = new ChannelManager(db, mockJf, engine);
@@ -128,11 +123,11 @@ describe('ChannelManager', () => {
 
       const channels = await manager.autoGenerateChannels();
       expect(channels.length).toBe(1);
-      expect(channels[0].name).toBe('Action');
+      expect(channels[0].name).toBe('Action Movies');
     });
 
     it('should respect content type filter', async () => {
-      const movies = createMockMovieLibrary(5, 'Action');
+      const movies = createMockMovieLibrary(10, 'Action');
       const episodes = createMockEpisodeSeries('s1', 'Show', 20, 'Action');
       const mockJf = createMockJellyfin([...movies, ...episodes]);
       const engine = new ScheduleEngine(db, mockJf);
@@ -150,6 +145,31 @@ describe('ChannelManager', () => {
             expect(item?.Type).toBe('Movie');
           }
         }
+      }
+    });
+  });
+
+  describe('previewPreset', () => {
+    it('matches what generation creates for every kind of preset', async () => {
+      const people = [
+        { Name: 'Dee Rector', Type: 'Director' }, { Name: 'Act Or', Type: 'Actor' }, { Name: 'Com Poser', Type: 'Composer' },
+      ];
+      const items = [
+        ...createMockMovieLibrary(12, 'Action'),
+        ...['a', 'b', 'c'].flatMap(id => createMockEpisodeSeries(id, `Show ${id}`, 10, 'Comedy')),
+      ].map(i => ({ ...i, ProductionYear: 1994, People: people, Studios: [{ Name: 'Studio' }] }));
+      const mockJf = createMockJellyfin(items);
+      mockJf.getCollections = async () => [{ id: 'c1', name: 'Set', items }];
+      mockJf.getPlaylists = async () => [{ id: 'p1', name: 'List', items: items.slice(0, 3) }];
+      const manager = new ChannelManager(db, mockJf, new ScheduleEngine(db, mockJf));
+
+      const dynamic = CHANNEL_PRESETS.filter(p => p.isDynamic);
+      expect(dynamic.length).toBeGreaterThan(5);
+      for (const preset of dynamic) {
+        const preview = await manager.previewPreset(preset.id);
+        const channels = await manager.generateChannelsFromPresets([preset.id]);
+        expect(channels.length, preset.id).toBeGreaterThan(0);
+        expect(preview.dynamicChannels, preset.id).toEqual(channels.map(c => ({ name: c.name, count: c.item_ids.length })));
       }
     });
   });

@@ -137,26 +137,35 @@ Prevue is a full-stack application that emulates the cable TV experience using a
 - Handles authentication & token refresh
 
 **ChannelManager** (`services/ChannelManager.ts`):
-- Auto-generates channels from library content
-- Priority-based: genres first, then cast/crew, then thematic
-- Each channel has a filter (ChannelFilter) applied at schedule-build time
-- Supports dynamic presets (e.g., "one director channel per director")
-- Validates channels have minimum content duration before creation
+- Generate, preview and refresh all go through one pipeline (`services/channelBuilder.ts`): apply the global
+  filters, group titles (by genre, decade, person, ...), then shape the groups into channels
+- Shaping splits movies from TV, requires enough distinct titles (a series counts as one), and merges groups that
+  are too small into one channel such as "Classics" or "Directors' Showcase"
+- A title is on at most three genre channels; the scarcest genres are filled first
+- Regenerating keeps the ID, name and profile lineups of channels that still qualify
+
+**LibraryRefresh** (`services/LibraryRefresh.ts`), after every library sync:
+- Leaves everything alone when a sync failed or came back empty, or lost more than half the library (accepted only
+  if a second sync finds the same)
+- Carries channels and saved schedules over when the media server reissues item IDs
+- Updates what existing generated channels contain, never adding, removing or renaming channels
+- Rebuilds upcoming programs that point at missing items; what is on air stays
 
 **ScheduleEngine** (`services/ScheduleEngine.ts`):
 - Builds deterministic schedules using seedrandom
-- Generates blocks (8 hours by default)
+- Generates blocks (24 hours by default)
 - Per-block algorithm:
   1. Build GlobalScheduleTracker (prevent same item on 2+ channels simultaneously)
   2. For each channel, pick programs deterministically:
-     - Sort candidates by priority (genre match, last-play date, etc.)
-     - Pick from top N (MOVIE_POOL_SIZE = 20) for variety
-     - Check cooldown: don't repeat same item for 24h (8h for movies)
-     - Check global conflicts: not playing elsewhere at same time
-     - Check rating bucket: kids content separate from adult
-  3. Fill gaps with interstitials (5-30 min padding)
+     - Keep titles that fit, are not airing elsewhere at that time, and match the current kids/adult side (a block
+       changes sides at most once, when one side has only repeats left)
+     - Keep the third this channel has gone longest without (its history is 30 days of saved blocks)
+     - Weighted pick by genre variety and relevance (`services/relevance.ts`: rating, favorites, viewing history)
+     - Series continue after the last episode aired, in runs of 2-5
+     - If nothing qualifies, relax the rules one at a time
+  3. Fill what is left at the end of the block with an interstitial
 - Extends schedules to ensure 24h of future content available
-- Maintains schedules: removes old blocks, generates new ones
+- Maintains schedules: removes blocks older than 30 days, generates new ones
 
 **MetricsService** (`services/MetricsService.ts`):
 - Tracks channel switches (from_channel → to_channel)

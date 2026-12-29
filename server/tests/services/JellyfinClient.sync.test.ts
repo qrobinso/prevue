@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createTestDb } from '../helpers/setup.js';
+import * as queries from '../../src/db/queries.js';
 import { JellyfinClient } from '../../src/services/JellyfinClient.js';
 
 const getItemsMock = vi.fn();
@@ -54,9 +55,9 @@ describe('JellyfinClient library sync', () => {
     resolveFetch(null);
     await Promise.all([p1, p2]);
 
-    // One sync = 2 fetchItems calls (Movie + Episode); a second concurrent
-    // syncLibrary must reuse the in-flight sync, not start 2 more.
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    // One sync = 3 fetchItems calls (Movie, Episode, Series); a second concurrent
+    // syncLibrary must reuse the in-flight sync, not start 3 more.
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 
   it('skips the unbounded single-request fetch when the library is large', async () => {
@@ -164,14 +165,14 @@ describe('JellyfinClient library sync', () => {
     fetchSpy.mockImplementation(() => new Promise(() => {})); // first sync never settles on its own
 
     void client.syncLibrary();
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
 
     client.resetApi(); // disconnect
 
     fetchSpy.mockImplementation(async () => []);
     await client.syncLibrary();
-    // A new sync must have started (2 more fetchItems calls), not reused the cancelled one
-    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    // A new sync must have started (3 more fetchItems calls), not reused the cancelled one
+    expect(fetchSpy).toHaveBeenCalledTimes(6);
   });
 
   it('passes an abort signal to the single-request fetch for small libraries', async () => {
@@ -191,5 +192,61 @@ describe('JellyfinClient library sync', () => {
     expect(fullFetchCall).toBeDefined();
     const options = fullFetchCall![1];
     expect(options?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it('fails the whole sync and keeps the old library when a page keeps failing', async () => {
+    const client = createClient();
+    const sync = vi.spyOn(client as any, 'fetchItems');
+    sync.mockImplementation(async (type: any) => (type === 'Movie' ? [{ Id: 'old', Type: 'Movie' }] : []));
+    await client.syncLibrary();
+    sync.mockRestore();
+
+    getItemsMock.mockImplementation(async (params: any) => {
+      if (params.limit === 0) return { data: { Items: [], TotalRecordCount: 5_000 } };
+      if (params.startIndex > 0) throw new Error('timeout');
+      return { data: { Items: makeItems(2_500, 'm'), TotalRecordCount: 5_000 } };
+    });
+
+    await expect(client.syncLibrary()).rejects.toThrow('timeout');
+    expect(client.getLibraryItems().map(i => i.Id)).toEqual(['old']);
+  });
+
+  it('fills missing episode metadata from the series, never overriding it', async () => {
+    const client = createClient();
+    vi.spyOn(client as any, 'fetchItems').mockImplementation(async (type: any) => {
+      if (type === 'Series') {
+        return [{ Id: 's', OfficialRating: 'TV-MA', Genres: ['Drama'], Studios: [{ Name: 'HBO' }], CommunityRating: 8 }];
+      }
+      if (type === 'Movie') return [];
+      return [
+        { Id: 'bare', SeriesId: 's' },
+        { Id: 'unrated', SeriesId: 's', OfficialRating: 'Not Rated' },
+        { Id: 'own', SeriesId: 's', OfficialRating: 'TV-14', Genres: ['Comedy'], CommunityRating: 6 },
+        { Id: 'orphan', SeriesId: 'gone' },
+      ];
+    });
+
+    await client.syncLibrary();
+    expect(client.getItem('bare')).toMatchObject({ OfficialRating: 'TV-MA', Genres: ['Drama'], Studios: [{ Name: 'HBO' }], CommunityRating: 8 });
+    expect(client.getItem('unrated')!.OfficialRating).toBe('TV-MA');
+    expect(client.getItem('own')).toMatchObject({ OfficialRating: 'TV-14', Genres: ['Comedy'], CommunityRating: 6 });
+    expect(client.getItem('orphan')!.OfficialRating).toBeUndefined();
+  });
+
+  it('keeps the old library when most of it is missing, until a second sync agrees', async () => {
+    const client = createClient();
+    vi.spyOn(queries, 'countCachedLibrary').mockReturnValue(10);
+    let count = 10;
+    vi.spyOn(client as any, 'fetchItems').mockImplementation(async (type: any) => (type === 'Movie' ? makeItems(count, 'm') : []));
+    await client.syncLibrary();
+    count = 4;
+    await expect(client.syncLibrary()).rejects.toThrow('10 to 4');
+    expect(client.getLibraryItems()).toHaveLength(10);
+    count = 0;
+    await expect(client.syncLibrary()).rejects.toThrow('10 to 0');
+    await expect(client.syncLibrary()).rejects.toThrow('10 to 0');
+    count = 4;
+    await expect(client.syncLibrary()).rejects.toThrow('10 to 4');
+    expect(await client.syncLibrary()).toHaveLength(4);
   });
 });
