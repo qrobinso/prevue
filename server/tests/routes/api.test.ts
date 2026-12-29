@@ -29,12 +29,6 @@ function createApiApp(mockItems: MediaItem[] = []) {
     getItem: (id: string) => itemMap.get(id),
     getItemsByGenre: (genre: string) =>
       mockItems.filter(i => i.Genres?.some(g => g.toLowerCase() === genre.toLowerCase())),
-    getItemsWithGenre: (canonicalGenre: string, alternateNames: string[] = []) => {
-      const matchNames = [canonicalGenre, ...alternateNames].map(n => n.toLowerCase());
-      return mockItems.filter(item =>
-        (item.Genres || []).some(g => matchNames.includes(g.toLowerCase()))
-      );
-    },
     getGenres: () => {
       const genres = new Map<string, MediaItem[]>();
       for (const item of mockItems) {

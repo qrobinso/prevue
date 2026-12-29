@@ -57,21 +57,6 @@ export abstract class AbstractMediaProvider implements MediaProvider {
     );
   }
 
-  getItemsWithGenre(canonicalGenre: string, alternateNames: string[] = []): MediaItem[] {
-    const matchNames = [canonicalGenre, ...alternateNames].map(n => n.toLowerCase());
-    return this.getLibraryItems().filter(item =>
-      (item.Genres || []).some(g => matchNames.includes(g.toLowerCase()))
-    );
-  }
-
-  getItemsWithLeadGenre(canonicalGenre: string, alternateNames: string[] = []): MediaItem[] {
-    const matchNames = [canonicalGenre, ...alternateNames].map(n => n.toLowerCase());
-    return this.getLibraryItems().filter(item => {
-      const lead = (item.Genres || [])[0];
-      return lead != null && matchNames.includes(lead.toLowerCase());
-    });
-  }
-
   getGenres(): Map<string, MediaItem[]> {
     const genres = new Map<string, MediaItem[]>();
     for (const item of this.getLibraryItems()) {
