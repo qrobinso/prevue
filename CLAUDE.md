@@ -121,17 +121,20 @@ npm run test:coverage # Generate coverage report
 ## Key Patterns & Conventions
 
 ### Schedule Generation
-1. **ScheduleEngine** generates "blocks" (8-hour chunks by default)
+1. **ScheduleEngine** generates "blocks" (24-hour chunks by default)
 2. For each block:
    - Builds a **GlobalScheduleTracker** to prevent same item on multiple channels
    - Populates each channel with programs using deterministic seeding (seedrandom)
    - Handles kids vs. adult content separation (by rating)
-   - Fills gaps with interstitials (5-30 min padding)
-   - Respects cooldown: don't repeat same item for 24h (8h on movie channels)
+   - Picks among the titles the channel has gone longest without, weighted by `relevance.ts`
+   - Reads that history from the last 30 days of `schedule_blocks`, so don't delete past blocks
+   - Fills what is left at the end of the block with an interstitial
 
 ### Channel Generation
 - **CHANNEL_PRESETS** in `server/src/data/channelPresets.ts` define preset categories
 - **Priority lists** (PRIORITY_GENRES, PRIORITY_DIRECTORS, PRIORITY_ACTORS) control ordering
+- `channelBuilder.ts` groups and shapes channels for generate, preview and refresh alike
+- `LibraryRefresh.ts` updates existing channels after each sync; only Regenerate adds or removes them
 - ChannelManager generates preset channels if none exist (on boot)
 - Each channel tracks: preset_id, filter (JSON), item_ids (JSON), sort_order
 

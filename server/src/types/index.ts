@@ -87,7 +87,6 @@ export interface ChannelFilter {
   
   // Special modes
   shuffleMode?: boolean;
-  marathonMode?: boolean;  // Play series in order
   anthologyMode?: boolean;  // One episode per series
 }
 

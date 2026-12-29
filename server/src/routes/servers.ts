@@ -336,7 +336,7 @@ serverRoutes.post('/:id/reauthenticate', async (req: Request, res: Response) => 
 // POST /api/servers/:id/activate - Set active server
 serverRoutes.post('/:id/activate', async (req: Request, res: Response) => {
   try {
-    const { db, mediaProvider, channelManager, scheduleEngine, wss } = req.app.locals;
+    const { db, channelManager, scheduleEngine, wss } = req.app.locals;
     const id = parseInt(req.params.id as string, 10);
     if (Number.isNaN(id) || id < 1) { res.status(400).json({ error: 'Invalid server id' }); return; }
 

@@ -343,34 +343,24 @@ export function getAllScheduleBlocksInRange(
   return rows.map(parseScheduleBlock);
 }
 
-/**
- * Get item IDs scheduled for a channel in blocks overlapping a time range.
- * Used to avoid reusing the same programs within a 24-hour period.
- */
-export function getItemIdsScheduledInRangeForChannel(
-  db: Database.Database,
-  channelId: number,
-  rangeStart: string,
-  rangeEnd: string
-): Set<string> {
-  const blocks = db.prepare(
-    `SELECT * FROM schedule_blocks 
-     WHERE channel_id = ? AND block_start < ? AND block_end > ?`
-  ).all(channelId, rangeEnd, rangeStart) as ScheduleBlock[];
+/** What was watched since a time, on any profile. */
+export function getWatchedItems(
+  db: Database.Database, since: string
+): Pick<WatchSession, 'item_id' | 'started_at' | 'duration_seconds'>[] {
+  return db.prepare(
+    `SELECT item_id, started_at, duration_seconds FROM watch_sessions
+     WHERE item_id IS NOT NULL AND datetime(started_at) >= datetime(?)`
+  ).all(since) as Pick<WatchSession, 'item_id' | 'started_at' | 'duration_seconds'>[];
+}
 
-  const itemIds = new Set<string>();
-  for (const block of blocks) {
-    const parsed = parseScheduleBlock(block);
-    for (const prog of parsed.programs) {
-      // Trailers reference a source item but don't air it — excluding them prevents
-      // a "Now Playing trailer for Inception" entry from blocking Inception itself
-      // from airing in the cooldown window.
-      if (prog.media_item_id && prog.type === 'program') {
-        itemIds.add(prog.media_item_id);
-      }
-    }
-  }
-  return itemIds;
+/** Programs a channel aired between two times, oldest first. */
+export function getAiredPrograms(db: Database.Database, channelId: number, from: string, to: string): ScheduleProgram[] {
+  const blocks = db.prepare(
+    'SELECT programs FROM schedule_blocks WHERE channel_id = ? AND block_start < ? AND block_end > ? ORDER BY block_start'
+  ).pluck().all(channelId, to, from) as string[];
+  // Trailers and interstitials point at items without airing them
+  return blocks.flatMap(b => JSON.parse(b) as ScheduleProgram[])
+    .filter(p => p.type === 'program' && p.start_time < to && p.end_time > from);
 }
 
 // ─── Settings ─────────────────────────────────────────────

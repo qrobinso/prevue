@@ -315,7 +315,7 @@ Generate sample AI prompt suggestions based on library metadata.
 
 ### `POST /api/channels/regenerate`
 
-Regenerate all channels from saved presets (or auto-generate by genre if no presets).
+Regenerate all channels from saved presets (or auto-generate by genre if no presets). Channels that still qualify keep their ID, name and profile lineups; the program on air is not interrupted if it still belongs to the channel.
 
 **Response:** `{ "channels_created": 8 }`
 
@@ -1029,7 +1029,7 @@ Set a server as the active server (triggers full library reload).
 
 ### `POST /api/servers/:id/resync`
 
-Manually re-sync the Jellyfin library and refresh schedules.
+Manually re-sync the library, then update what existing channels contain and repair their schedules. Channels are never added or removed.
 
 **Path Params:** `id` — server ID
 

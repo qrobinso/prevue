@@ -6,21 +6,23 @@ import * as queries from '../db/queries.js';
 import { generateSeed } from '../utils/crypto.js';
 import { getBlockStart, getBlockEnd, getNextBlockStart, getBlockHours, snapForwardTo15Min } from '../utils/time.js';
 import { getHdrFlag } from '../utils/hdr.js';
+import { titleKey } from './channelBuilder.js';
+import { buildRelevance } from './relevance.js';
 import { NOW_PLAYING_PRESET_ID } from '../data/channelPresets.js';
 
 const DEFAULT_TRAILER_DURATION_MS = 150_000; // 2.5 min, used when yt-dlp duration not yet probed
 const MIN_TRAILER_DURATION_MS = 30_000;      // ignore trailers shorter than this
 
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
 const EPISODE_RUN_LENGTH_MIN = 2;
 const EPISODE_RUN_LENGTH_MAX = 5;
-const MAX_GAP_MS = 30 * 60 * 1000; // Maximum 30-minute gap before we try to fill it
-const INTERSTITIAL_FALLBACK_MS = 5 * 60 * 1000; // Minimal interstitial when no content fits (was 30 min)
-const COOLDOWN_HOURS = 24; // Avoid reusing same program within this many hours
-const COOLDOWN_HOURS_MOVIE_CHANNEL = 8; // Shorter cooldown for movie-only channels = more back-to-back content
-const MOVIE_POOL_SIZE = 20; // Pick randomly from top N candidates (more = more variety)
-const MIN_REPEAT_GAP_MS = 2 * 60 * 60 * 1000; // Don't re-schedule same episode within 2 hours of schedule time
+const EPISODE_RUN_CHANCE = 0.6; // On channels that mix movies and series
+const DISCOVERY_CHANCE = 0.2; // Picks that ignore relevance
+const HISTORY_DAYS = 30; // How far back the picker remembers what a channel aired
+const REPEAT_GAP_MS = 24 * HOUR_MS; // Sooner than this counts as a repeat
+const MIN_PROGRAM_SLOT_MS = 5 * MINUTE_MS; // Anything shorter becomes "Coming Up Next"
 const GENRE_LOOKBACK = 3; // How many recent items to check for genre saturation
-const MAX_SERIES_RUNS_PER_BLOCK = 3; // No series gets more than 3 episode runs in a 24h block
 
 /** Kids/family ratings (US); everything else is treated as adult so we don't mix with kids. */
 const KIDS_RATINGS = new Set([
@@ -83,39 +85,6 @@ function genreFreshnessScore(itemGenres: string[] | undefined, recentGenres: str
   return 1.0 - (overlapCount / itemGenres.length);
 }
 
-/**
- * Score how well an item's duration fits a remaining time gap.
- * Returns 0.0 (exceeds gap) to 1.0 (fills 90-100% of gap).
- */
-function durationFitScore(durationMs: number, remainingMs: number): number {
-  if (durationMs <= 0 || remainingMs <= 0) return 0.0;
-  if (durationMs > remainingMs) return 0.0;
-  const ratio = durationMs / remainingMs;
-  if (ratio >= 0.9) return 1.0;
-  if (ratio >= 0.7) return 0.8;
-  if (ratio >= 0.5) return 0.6;
-  return 0.3 + (ratio * 0.6);
-}
-
-/**
- * Compute a selection weight for an item combining community rating and genre freshness.
- */
-function computeSelectionWeight(
-  item: MediaItem,
-  recentGenres: string[][],
-  usedInBlock: boolean,
-  inCooldown: boolean
-): number {
-  let weight = 1.0;
-  const rating = item.CommunityRating ?? 6.0;
-  weight *= 0.7 + (rating / 10.0) * 0.6; // Range: 0.7 to 1.3
-  const freshness = genreFreshnessScore(item.Genres, recentGenres);
-  weight *= 0.8 + freshness * 0.4; // Range: 0.8 to 1.2
-  if (usedInBlock) weight *= 0.5;
-  if (inCooldown) weight *= 0.6;
-  return weight;
-}
-
 /** Weighted random selection from a list using provided weights. */
 function weightedRandomPick<T>(items: T[], weights: number[], rng: () => number): T {
   const totalWeight = weights.reduce((a, b) => a + b, 0);
@@ -125,6 +94,16 @@ function weightedRandomPick<T>(items: T[], weights: number[], rng: () => number)
     if (roll <= 0) return items[i];
   }
   return items[items.length - 1];
+}
+
+/** A movie, or a series with its episodes in order: the unit the picker chooses between. */
+interface Title {
+  key: string;
+  isSeries: boolean;
+  items: MediaItem[];
+  bucket: 'kids' | 'adult';
+  lastAiredMs: number; // -Infinity when not in the channel's history
+  nextIndex: number;   // Episode to continue with
 }
 
 function sortNowPlayingLast<T extends { preset_id: string | null }>(channels: T[]): T[] {
@@ -358,9 +337,8 @@ export class ScheduleEngine {
   }
 
   /**
-   * Generate a single 24-hour schedule block for a channel (4am–4am).
-   * Yields periodically to allow API requests to be processed during generation.
-   * Uses globalTracker to avoid scheduling the same content at the same time as other channels.
+   * Generate one schedule block for a channel, or finish one that was cut short.
+   * The result depends only on the seed, the library and what the channel aired before.
    */
   async generateBlock(
     channel: ChannelParsed,
@@ -374,592 +352,197 @@ export class ScheduleEngine {
     }
 
     const blockEnd = getBlockEnd(blockStart);
+    const blockEndMs = blockEnd.getTime();
     const seed = generateSeed(channel.id, blockStart.toISOString());
     const rng = seedrandom(seed);
-
-    // Create a local tracker if none provided
     const tracker = globalTracker || { itemSlots: new Map(), seriesSlots: new Map() };
+    const snap15 = queries.getSetting(this.db, 'schedule_alignment') === '15min';
+    const { anthologyMode, shuffleMode } = channel.filter ?? {};
 
-    // Items scheduled in last 24h for this channel - avoid reusing (cooldown)
-    const cooldownStart = new Date(blockStart.getTime() - COOLDOWN_HOURS * 60 * 60 * 1000);
-    const scheduledInLast24h = queries.getItemIdsScheduledInRangeForChannel(
-      this.db, channel.id, cooldownStart.toISOString(), blockEnd.toISOString()
+    const programs: ScheduleProgram[] =
+      queries.getScheduleBlock(this.db, channel.id, blockStart.toISOString())?.programs ?? [];
+    let nowMs = new Date(programs.at(-1)?.end_time ?? blockStart).getTime();
+    const titles = this.getTitles(channel, nowMs, rng);
+
+    const save = () => queries.upsertScheduleBlock(
+      this.db, channel.id, blockStart.toISOString(), blockEnd.toISOString(),
+      this.mergeAdjacentInterstitials(programs), seed
     );
+    if (titles.length === 0) return save();
 
-    let items = this.getChannelItems(channel);
-    const standaloneItemsPreview = items.filter(i => i.Type === 'Movie');
-    const seriesMapPreview = this.groupBySeries(items);
-    const isMovieOnlyChannel = standaloneItemsPreview.length > 0 && seriesMapPreview.size === 0;
+    const fillUntil = (endMs: number) => {
+      if (endMs <= nowMs) return;
+      programs.push(this.createInterstitial(new Date(nowMs), new Date(endMs), null));
+      nowMs = endMs;
+    };
 
-    // Movie-only channels: shorter cooldown so we have more content for back-to-back scheduling
-    const cooldownHours = isMovieOnlyChannel ? COOLDOWN_HOURS_MOVIE_CHANNEL : COOLDOWN_HOURS;
-    const cooldownStartForChannel = new Date(blockStart.getTime() - cooldownHours * 60 * 60 * 1000);
-    const scheduledInCooldown = queries.getItemIdsScheduledInRangeForChannel(
-      this.db, channel.id, cooldownStartForChannel.toISOString(), blockEnd.toISOString()
-    );
-
-    // Schedule alignment: 'seamless' (default) or '15min' (snap to 15-minute boundaries)
-    const scheduleAlignment = (queries.getSetting(this.db, 'schedule_alignment') as string) || 'seamless';
-    const snap15 = scheduleAlignment === '15min';
-
-    // When rating filter is on, exclude unrated / "Not Rated" from the schedule
-    const ratingFilter = (queries.getSetting(this.db, 'rating_filter') as { mode: string; ratings: string[] } | null) ?? { ratings: [] };
-    if (ratingFilter.ratings.length > 0) {
-      items = items.filter(i => !isUnratedOrNotRated(i.OfficialRating));
-    }
-
-    if (items.length === 0) {
-      // Empty channel - return block with no programs
-      return queries.upsertScheduleBlock(
-        this.db, channel.id,
-        blockStart.toISOString(), blockEnd.toISOString(),
-        [], seed
-      );
-    }
-
-    // Continue a block that was cut short by trimUpcoming
-    const programs: ScheduleProgram[] = queries.getScheduleBlock(this.db, channel.id, blockStart.toISOString())?.programs ?? [];
-    let currentTime = new Date(programs.at(-1)?.end_time ?? blockStart);
-    const blockEndMs = blockEnd.getTime();
-    let lastItemId: string | null = null;
-    let yieldCounter = 0; // Yield every N iterations to keep event loop responsive
-
-    // Group episodes by series for episode runs
-    const seriesMap = this.groupBySeries(items);
-    const seriesIds = Array.from(seriesMap.keys());
-    const standaloneItems = items.filter(i => i.Type === 'Movie');
-
-    // Series in cooldown: at least one episode was scheduled in last 24h
-    const seriesInCooldown = new Set<string>();
-    for (const [sid, episodes] of seriesMap) {
-      if (episodes.some(ep => scheduledInLast24h.has(ep.Id))) {
-        seriesInCooldown.add(sid);
-      }
-    }
-
-    // Rating buckets: don't mix kids and adult content
-    const seriesBucket = new Map<string, 'kids' | 'adult'>();
-    for (const [sid, episodes] of seriesMap) {
-      const first = episodes[0];
-      if (first) seriesBucket.set(sid, getRatingBucket(first.OfficialRating));
-    }
-
-    // Track episode position per series - start at random positions for variety
-    const seriesEpisodeIndex = new Map<string, number>();
-    for (const [seriesId, episodes] of seriesMap) {
-      // Start each series at a random episode for more diverse scheduling
-      const randomStartIdx = Math.floor(rng() * episodes.length);
-      seriesEpisodeIndex.set(seriesId, randomStartIdx);
-    }
-
-    // Track items used in this block to prefer variety
-    const usedInBlock = new Set<string>();
-    // Track when each item was last scheduled (schedule-time end position) to enforce minimum repeat gap
-    const lastScheduledEndMs = new Map<string, number>();
-    // Track how many times each series has been used in this block (for diversity weighting)
-    const seriesUsedCount = new Map<string, number>();
-    let failedAttempts = 0;
-    const MAX_FAILED_ATTEMPTS = 50; // Prevent infinite loops
-    /** Current rating bucket so we don't mix kids and adult content. */
-    let lastScheduledBucket: 'kids' | 'adult' | null = null;
-    /** Prevent back-to-back movies on mixed channels by forcing an episode run after a movie. */
-    let lastWasMovie = false;
-    /** Track genres of last N scheduled items for genre rotation. */
+    const hasSeries = titles.some(t => t.isSeries);
+    const hasMovies = titles.some(t => !t.isSeries);
+    const relevanceOf = buildRelevance(this.db, this.provider, blockStart);
     const recentGenres: string[][] = [];
+    // Kids and adult content never mix within a block, so start with a side that can fill it
+    let bucket = this.pickBucket(titles, blockEndMs - nowMs, rng);
+    let lastWasMovie = false;
 
-    while (currentTime.getTime() < blockEndMs && failedAttempts < MAX_FAILED_ATTEMPTS) {
-      const remainingMs = blockEndMs - currentTime.getTime();
-      // Only stop if less than 5 minutes left (we'll fill with interstitials after)
-      if (remainingMs < 5 * 60 * 1000) break;
+    while (blockEndMs - nowMs >= MIN_PROGRAM_SLOT_MS) {
+      await new Promise(resolve => setImmediate(resolve)); // Let API requests through
 
-      // Yield to event loop every 10 iterations so API requests can be processed
-      yieldCounter++;
-      if (yieldCounter % 10 === 0) {
-        await new Promise(resolve => setImmediate(resolve));
-      }
+      // A movie on a mixed channel is always followed by a series
+      const wantSeries = hasSeries && (!hasMovies || lastWasMovie || rng() < EPISODE_RUN_CHANCE);
+      const picked = this.pickTitle(titles, {
+        nowMs, blockEndMs, wantSeries, bucket, recentGenres, tracker, channelId: channel.id, rng,
+        relevanceOf: rng() < DISCOVERY_CHANCE || shuffleMode ? () => 1 : relevanceOf,
+      });
+      if (!picked) break;
 
-      const timeBeforeIteration = currentTime.getTime();
-      const startMs = currentTime.getTime();
-
-      // Decide: episode run or standalone (movie-only channels: always movies, back-to-back)
-      // Force episode run after a movie to prevent back-to-back movies (unless movie-only channel)
-      const doEpisodeRun = seriesIds.length > 0 && (standaloneItems.length === 0 || (!isMovieOnlyChannel && (lastWasMovie || rng() < 0.6)));
-
-      let scheduledSomething = false;
-
-      if (doEpisodeRun && seriesIds.length > 0) {
-        // Restrict to same rating bucket (don't mix kids and adult)
-        const seriesIdsInBucket = lastScheduledBucket === null
-          ? seriesIds
-          : seriesIds.filter(s => seriesBucket.get(s) === lastScheduledBucket);
-        const candidateSeriesIds = seriesIdsInBucket.length > 0 ? seriesIdsInBucket : seriesIds;
-        // Filter out series that have hit the max runs cap for this block
-        const eligibleSeriesIds = candidateSeriesIds.filter(s =>
-          (seriesUsedCount.get(s) || 0) < MAX_SERIES_RUNS_PER_BLOCK
-        );
-        const poolForSelection = eligibleSeriesIds.length > 0 ? eligibleSeriesIds : candidateSeriesIds;
-        // Sort by least-used-in-block first
-        const sortedByUsage = [...poolForSelection].sort((a, b) =>
-          (seriesUsedCount.get(a) || 0) - (seriesUsedCount.get(b) || 0)
-        );
-        const minUsage = seriesUsedCount.get(sortedByUsage[0]) || 0;
-        // Pick from the least-used tier (exact minimum only for tighter balancing)
-        const leastUsedTier = sortedByUsage.filter(s =>
-          (seriesUsedCount.get(s) || 0) === minUsage
-        );
-        const preferred = leastUsedTier.filter(s =>
-          s !== lastItemId && !seriesInCooldown.has(s)
-        );
-        const fallback = leastUsedTier.filter(s => s !== lastItemId);
-        const seriesCandidates = preferred.length > 0 ? preferred : fallback.length > 0 ? fallback : poolForSelection;
-        // Genre-aware + cross-channel diversity selection
-        const scoredSeries = seriesCandidates.map(sid => {
-          const eps = seriesMap.get(sid) || [];
-          const firstEp = eps[0];
-          const freshness = genreFreshnessScore(firstEp?.Genres, recentGenres);
-          // Penalize series already airing on other channels (soft preference, not hard block)
-          const avgEpDurForScore = eps.reduce((sum, ep) => sum + this.provider.getItemDurationMs(ep), 0) / (eps.length || 1);
-          const diversity = this.seriesDiversityScore(tracker, sid, channel.id, startMs, startMs + avgEpDurForScore);
-          return { sid, score: freshness * diversity };
-        });
-        scoredSeries.sort((a, b) => b.score - a.score);
-        const topHalf = scoredSeries.slice(0, Math.max(1, Math.ceil(scoredSeries.length / 2)));
-        const seriesId = topHalf[Math.floor(rng() * topHalf.length)].sid;
-        const episodes = seriesMap.get(seriesId) || [];
-        if (episodes.length > 0) {
-          let runLength = EPISODE_RUN_LENGTH_MIN + Math.floor(rng() * (EPISODE_RUN_LENGTH_MAX - EPISODE_RUN_LENGTH_MIN + 1));
-          // Dynamic run length: reduce if remaining time is tight
-          const avgEpDur = episodes.reduce((sum, ep) => sum + this.provider.getItemDurationMs(ep), 0) / episodes.length;
-          if (avgEpDur > 0 && runLength * avgEpDur > remainingMs * 0.8) {
-            runLength = Math.max(EPISODE_RUN_LENGTH_MIN, Math.floor((remainingMs * 0.8) / avgEpDur));
-          }
-          let episodeIdx = seriesEpisodeIndex.get(seriesId) || 0;
-          const startingIdx = episodeIdx;
-
-          // Episodes play back-to-back with no gaps
-          for (let i = 0; i < runLength && currentTime.getTime() < blockEndMs; i++) {
-            // Try multiple episodes to find one that doesn't conflict and isn't in cooldown
-            // Prefer episodes not yet used in this block for diversity
-            let found = false;
-            let bestCandidate: { episode: MediaItem; attempt: number; durationMs: number; usedInBlock: boolean } | null = null;
-
-            for (let attempt = 0; attempt < episodes.length; attempt++) {
-              const episode = episodes[(episodeIdx + attempt) % episodes.length];
-              const durationMs = this.provider.getItemDurationMs(episode);
-              if (durationMs === 0) continue;
-
-              const epStartMs = currentTime.getTime();
-              const epEndMs = epStartMs + durationMs;
-              if (epEndMs > blockEndMs) continue;
-
-              // Skip if in 24h cooldown (already scheduled recently on this channel)
-              if (scheduledInLast24h.has(episode.Id)) continue;
-
-              // Check for conflict with other channels (item-level and series-level)
-              if (this.wouldConflict(tracker, episode.Id, epStartMs, epEndMs)) {
-                continue;
-              }
-
-              // Enforce minimum gap before repeating the same episode
-              const prevEnd = lastScheduledEndMs.get(episode.Id);
-              const tooSoon = prevEnd !== undefined && epStartMs < prevEnd + MIN_REPEAT_GAP_MS;
-
-              // If not used in block, use immediately (best case)
-              if (!usedInBlock.has(episode.Id)) {
-                bestCandidate = { episode, attempt, durationMs, usedInBlock: false };
-                break;
-              }
-
-              // Otherwise keep as fallback only if enough time has passed since last airing
-              if (!bestCandidate && !tooSoon) {
-                bestCandidate = { episode, attempt, durationMs, usedInBlock: true };
-              }
-            }
-
-            if (bestCandidate) {
-              const { episode, attempt, durationMs } = bestCandidate;
-              const epStartMs = currentTime.getTime();
-              const epEndMs = epStartMs + durationMs;
-              const endTime = new Date(epEndMs);
-              programs.push(this.createProgram(episode, currentTime, endTime));
-              this.addToTracker(tracker, episode.Id, epStartMs, epEndMs, episode.SeriesId, channel.id);
-              usedInBlock.add(episode.Id);
-              lastScheduledEndMs.set(episode.Id, epEndMs);
-              lastItemId = seriesId;
-              lastScheduledBucket = getRatingBucket(episode.OfficialRating);
-              lastWasMovie = false;
-              recentGenres.push(episode.Genres || []);
-              if (recentGenres.length > GENRE_LOOKBACK) recentGenres.shift();
-              currentTime = endTime;
-              // Snap to next 15-min boundary and fill gap with interstitial
-              if (snap15) {
-                const snapped = snapForwardTo15Min(currentTime);
-                if (snapped.getTime() > currentTime.getTime() && snapped.getTime() <= blockEndMs) {
-                  programs.push(this.createInterstitial(currentTime, snapped, null));
-                  currentTime = snapped;
-                }
-              }
-              episodeIdx = (episodeIdx + attempt + 1) % episodes.length;
-              found = true;
-              scheduledSomething = true;
-            }
-            if (!found) break;
-          }
-
-          seriesEpisodeIndex.set(seriesId, episodeIdx);
-          // Track how many runs this series has had in this block
-          seriesUsedCount.set(seriesId, (seriesUsedCount.get(seriesId) || 0) + 1);
-        }
-      }
-      
-      // If episode scheduling didn't work or wasn't chosen, try movies
-      if (!scheduledSomething && standaloneItems.length > 0) {
-        // Restrict to same rating bucket (don't mix kids and adult)
-        const moviesInBucket = lastScheduledBucket === null
-          ? standaloneItems
-          : standaloneItems.filter(i => getRatingBucket(i.OfficialRating) === lastScheduledBucket);
-        const moviePool = moviesInBucket.length > 0 ? moviesInBucket : standaloneItems;
-        // Get all movies, preferring ones not used in this block, not in cooldown, and not conflicting.
-        // Never schedule an item that would play at the same time on another channel.
-        const movieCandidates = moviePool
-          .filter(i => {
-            const dur = this.provider.getItemDurationMs(i);
-            return dur > 0 && dur <= remainingMs;
-          })
-          .map(i => {
-            const dur = this.provider.getItemDurationMs(i);
-            const prevEnd = lastScheduledEndMs.get(i.Id);
-            return {
-              item: i,
-              duration: dur,
-              conflicts: this.wouldConflict(tracker, i.Id, startMs, startMs + dur),
-              usedBefore: usedInBlock.has(i.Id),
-              tooSoon: prevEnd !== undefined && startMs < prevEnd + MIN_REPEAT_GAP_MS,
-              inCooldown: scheduledInCooldown.has(i.Id),
-              isLastItem: i.Id === lastItemId
-            };
-          })
-          .filter(c => !c.conflicts && !c.tooSoon)
-          .sort((a, b) => {
-            // Prefer: not in cooldown > not used before > not last item > genre freshness > duration fit
-            if (a.inCooldown !== b.inCooldown) return a.inCooldown ? 1 : -1;
-            if (a.usedBefore !== b.usedBefore) return a.usedBefore ? 1 : -1;
-            if (a.isLastItem !== b.isLastItem) return a.isLastItem ? 1 : -1;
-            // Genre freshness: prefer movies from different genres than recent content
-            const aFresh = genreFreshnessScore(a.item.Genres, recentGenres);
-            const bFresh = genreFreshnessScore(b.item.Genres, recentGenres);
-            if (Math.abs(aFresh - bFresh) > 0.3) return bFresh - aFresh;
-            // Duration fit: when less than 4h remain, prefer content that fits the gap
-            if (remainingMs < 4 * 60 * 60 * 1000) {
-              const aFit = durationFitScore(a.duration, remainingMs);
-              const bFit = durationFitScore(b.duration, remainingMs);
-              if (Math.abs(aFit - bFit) > 0.2) return bFit - aFit;
-            }
-            return b.duration - a.duration;
-          });
-
-        // Movie-only channels: if no candidates (all in cooldown), allow cooldown reuse to avoid interstitials (still no cross-channel conflict)
-        let movieCandidatesToUse = movieCandidates;
-        if (movieCandidatesToUse.length === 0 && isMovieOnlyChannel) {
-          movieCandidatesToUse = moviePool
-            .filter(i => {
-              const dur = this.provider.getItemDurationMs(i);
-              return dur > 0 && dur <= remainingMs;
-            })
-            .map(i => {
-              const dur = this.provider.getItemDurationMs(i);
-              const prevEnd = lastScheduledEndMs.get(i.Id);
-              return {
-                item: i,
-                duration: dur,
-                conflicts: this.wouldConflict(tracker, i.Id, startMs, startMs + dur),
-                usedBefore: usedInBlock.has(i.Id),
-                tooSoon: prevEnd !== undefined && startMs < prevEnd + MIN_REPEAT_GAP_MS,
-                inCooldown: scheduledInCooldown.has(i.Id),
-                isLastItem: i.Id === lastItemId
-              };
-            })
-            .filter(c => !c.conflicts && !c.tooSoon)
-            .sort((a, b) => {
-              if (a.inCooldown !== b.inCooldown) return a.inCooldown ? 1 : -1;
-              if (a.usedBefore !== b.usedBefore) return a.usedBefore ? 1 : -1;
-              if (a.isLastItem !== b.isLastItem) return a.isLastItem ? 1 : -1;
-              return b.duration - a.duration;
-            });
-        }
-        if (movieCandidatesToUse.length > 0) {
-          // Pick from top N candidates using weighted random (genre freshness + community rating)
-          const topCandidates = movieCandidatesToUse.slice(0, Math.min(MOVIE_POOL_SIZE, movieCandidatesToUse.length));
-          const weights = topCandidates.map(c =>
-            computeSelectionWeight(c.item, recentGenres, c.usedBefore, c.inCooldown)
-          );
-          const selected = weightedRandomPick(topCandidates, weights, rng);
-          
-          const endMs = startMs + selected.duration;
-          const endTime = new Date(endMs);
-          
-          programs.push(this.createProgram(selected.item, currentTime, endTime));
-          this.addToTracker(tracker, selected.item.Id, startMs, endMs);
-          usedInBlock.add(selected.item.Id);
-          lastScheduledEndMs.set(selected.item.Id, endMs);
-          lastItemId = selected.item.Id;
-          lastScheduledBucket = getRatingBucket(selected.item.OfficialRating);
-          lastWasMovie = true;
-          recentGenres.push(selected.item.Genres || []);
-          if (recentGenres.length > GENRE_LOOKBACK) recentGenres.shift();
-          currentTime = endTime;
-          // Snap to next 15-min boundary and fill gap with interstitial
-          if (snap15) {
-            const snapped = snapForwardTo15Min(currentTime);
-            if (snapped.getTime() > currentTime.getTime() && snapped.getTime() <= blockEndMs) {
-              programs.push(this.createInterstitial(currentTime, snapped, null));
-              currentTime = snapped;
-            }
-          }
-          scheduledSomething = true;
-        }
-      }
-
-      // If nothing was scheduled, increment failed attempts
-      if (!scheduledSomething || currentTime.getTime() === timeBeforeIteration) {
-        failedAttempts++;
-        // Last resort: try scheduling with fully relaxed constraints (any rating, allow cooldown)
-        if (failedAttempts >= MAX_FAILED_ATTEMPTS / 2) {
-          const allItemsForRelaxed = [...standaloneItems, ...items.filter(i => i.Type === 'Episode')];
-
-          // Smart gap detection: check if ANY content physically fits before wasting iterations
-          const anyFits = allItemsForRelaxed.some(i => {
-            const dur = this.provider.getItemDurationMs(i);
-            return dur > 0 && dur <= remainingMs;
-          });
-          if (!anyFits) {
-            // No content fits the remaining time — skip to gap filling
-            break;
-          }
-
-          const relaxedCandidates = allItemsForRelaxed
-            .map(i => {
-              const dur = this.provider.getItemDurationMs(i);
-              const prevEnd = lastScheduledEndMs.get(i.Id);
-              return {
-                item: i,
-                duration: dur,
-                conflicts: this.wouldConflict(tracker, i.Id, startMs, startMs + dur),
-                tooSoon: prevEnd !== undefined && startMs < prevEnd + MIN_REPEAT_GAP_MS
-              };
-            })
-            .filter(x => x.duration > 0 && x.duration <= remainingMs)
-            .sort((a, b) => {
-              // Strongly prefer no-conflict items, but allow conflicts as dead-air fallback.
-              if (a.conflicts !== b.conflicts) return a.conflicts ? 1 : -1;
-              if (a.tooSoon !== b.tooSoon) return a.tooSoon ? 1 : -1;
-              // Duration fit: prefer content that fills remaining time well
-              const aFit = durationFitScore(a.duration, remainingMs);
-              const bFit = durationFitScore(b.duration, remainingMs);
-              if (Math.abs(aFit - bFit) > 0.2) return bFit - aFit;
-              return b.duration - a.duration;
-            });
-          const relaxedNoConflict = relaxedCandidates.filter(c => !c.conflicts);
-          const relaxedPool = relaxedNoConflict.length > 0 ? relaxedNoConflict : relaxedCandidates;
-          const relaxed = relaxedPool.length > 0
-            ? relaxedPool[Math.floor(rng() * Math.min(MOVIE_POOL_SIZE, relaxedPool.length))]
-            : null;
-          if (relaxed) {
-            const endMs = startMs + relaxed.duration;
-            const endTime = new Date(endMs);
-            programs.push(this.createProgram(relaxed.item, currentTime, endTime));
-            this.addToTracker(tracker, relaxed.item.Id, startMs, endMs, relaxed.item.SeriesId, channel.id);
-            usedInBlock.add(relaxed.item.Id);
-            lastScheduledEndMs.set(relaxed.item.Id, endMs);
-            lastItemId = relaxed.item.Id;
-            lastScheduledBucket = getRatingBucket(relaxed.item.OfficialRating);
-            recentGenres.push(relaxed.item.Genres || []);
-            if (recentGenres.length > GENRE_LOOKBACK) recentGenres.shift();
-            currentTime = endTime;
-            // Snap to next 15-min boundary and fill gap with interstitial
-            if (snap15) {
-              const snapped = snapForwardTo15Min(currentTime);
-              if (snapped.getTime() > currentTime.getTime() && snapped.getTime() <= blockEndMs) {
-                programs.push(this.createInterstitial(currentTime, snapped, null));
-                currentTime = snapped;
-              }
-            }
-            failedAttempts = 0;
-          } else {
-            // No content fits constraints: fill remaining intelligently
-            const remainingToEnd = blockEndMs - currentTime.getTime();
-            if (remainingToEnd <= 30 * 60 * 1000) {
-              // Last 30 min — one interstitial to end
-              programs.push(this.createInterstitial(currentTime, blockEnd, null));
-              break;
-            }
-            // Find the shortest content available to size the interstitial skip
-            const shortestDur = allItemsForRelaxed
-              .map(i => this.provider.getItemDurationMs(i))
-              .filter(d => d > 0)
-              .sort((a, b) => a - b)[0];
-            const skipMs = shortestDur && shortestDur <= remainingToEnd
-              ? Math.min(shortestDur, remainingToEnd)
-              : INTERSTITIAL_FALLBACK_MS;
-            const skipEnd = new Date(currentTime.getTime() + skipMs);
-            if (skipEnd.getTime() < blockEndMs) {
-              programs.push(this.createInterstitial(currentTime, skipEnd, null));
-              currentTime = skipEnd;
-              lastScheduledBucket = null;
-              failedAttempts = Math.floor(MAX_FAILED_ATTEMPTS * 0.4);
-            } else {
-              programs.push(this.createInterstitial(currentTime, blockEnd, null));
-              break;
-            }
-          }
-        }
-      } else {
-        failedAttempts = 0;
+      const { title, allowOverlap } = picked;
+      bucket = title.bucket;
+      lastWasMovie = !title.isSeries;
+      const runLength = !title.isSeries || anthologyMode || shuffleMode ? 1 : Math.min(
+        title.items.length,
+        EPISODE_RUN_LENGTH_MIN + Math.floor(rng() * (EPISODE_RUN_LENGTH_MAX - EPISODE_RUN_LENGTH_MIN + 1))
+      );
+      for (let i = 0; i < runLength; i++) {
+        const index = this.nextPlayable(title, nowMs, blockEndMs, tracker, allowOverlap);
+        if (index === -1) break;
+        const item = title.items[index];
+        const endMs = nowMs + this.provider.getItemDurationMs(item);
+        programs.push(this.createProgram(item, new Date(nowMs), new Date(endMs)));
+        this.addToTracker(tracker, item.Id, nowMs, endMs, item.SeriesId, channel.id);
+        title.lastAiredMs = endMs;
+        title.nextIndex = (index + 1) % title.items.length;
+        recentGenres.push(item.Genres || []);
+        if (recentGenres.length > GENRE_LOOKBACK) recentGenres.shift();
+        nowMs = endMs;
+        if (snap15) fillUntil(Math.min(snapForwardTo15Min(new Date(nowMs)).getTime(), blockEndMs));
       }
     }
 
-    // Fill any remaining gap at the end - try to add more content
-    if (currentTime.getTime() < blockEndMs) {
-      const allItems = [...standaloneItems, ...items.filter(i => i.Type === 'Episode')];
-      
-      // Keep trying to fill gaps with content - allow reusing items if needed
-      let gapFillAttempts = 0;
-      while (currentTime.getTime() < blockEndMs && gapFillAttempts < 100) {
-        gapFillAttempts++;
-        const startMs = currentTime.getTime();
-        const remainingGap = blockEndMs - startMs;
-        
-        // For very small gaps (< 5 min), just create a single interstitial and be done
-        if (remainingGap < 5 * 60 * 1000) {
-          programs.push(this.createInterstitial(currentTime, blockEnd, null));
-          currentTime = blockEnd;
-          break;
-        }
+    fillUntil(blockEndMs);
+    return save();
+  }
 
-        // Prefer same rating bucket, then all items; prefer no cooldown, then allow cooldown
-        const gapPool = lastScheduledBucket === null
-          ? allItems
-          : allItems.filter(i => getRatingBucket(i.OfficialRating) === lastScheduledBucket);
-        const itemsForGap = gapPool.length > 0 ? gapPool : allItems;
-        const buildGapCandidates = (allowCooldown: boolean) =>
-          itemsForGap
-            .map(i => {
-              const dur = this.provider.getItemDurationMs(i);
-              const prevEnd = lastScheduledEndMs.get(i.Id);
-              return {
-                item: i,
-                duration: dur,
-                conflicts: this.wouldConflict(tracker, i.Id, startMs, startMs + dur),
-                usedInBlock: usedInBlock.has(i.Id),
-                tooSoon: prevEnd !== undefined && startMs < prevEnd + MIN_REPEAT_GAP_MS,
-                inCooldown: scheduledInCooldown.has(i.Id)
-              };
-            })
-            .filter(x => x.duration > 0 && x.duration <= remainingGap && !x.conflicts && (allowCooldown || !x.inCooldown))
-            .sort((a, b) => {
-              // Prefer items that aren't too-soon repeats
-              if (a.tooSoon !== b.tooSoon) return a.tooSoon ? 1 : -1;
-              if (a.inCooldown !== b.inCooldown) return a.inCooldown ? 1 : -1;
-              if (a.usedInBlock !== b.usedInBlock) return a.usedInBlock ? 1 : -1;
-              // Duration fit: prefer content that fills the remaining gap well
-              const aFit = durationFitScore(a.duration, remainingGap);
-              const bFit = durationFitScore(b.duration, remainingGap);
-              if (Math.abs(aFit - bFit) > 0.2) return bFit - aFit;
-              return b.duration - a.duration;
-            });
-        let candidates = buildGapCandidates(false);
-        if (candidates.length === 0) {
-          candidates = buildGapCandidates(true);
-        }
-        // Second resort: try all items (any rating) with cooldown allowed, still no cross-channel conflict
-        if (candidates.length === 0 && itemsForGap.length < allItems.length) {
-          candidates = allItems
-            .map(i => {
-              const dur = this.provider.getItemDurationMs(i);
-              const prevEnd = lastScheduledEndMs.get(i.Id);
-              return {
-                item: i,
-                duration: dur,
-                conflicts: this.wouldConflict(tracker, i.Id, startMs, startMs + dur),
-                usedInBlock: usedInBlock.has(i.Id),
-                tooSoon: prevEnd !== undefined && startMs < prevEnd + MIN_REPEAT_GAP_MS,
-                inCooldown: scheduledInCooldown.has(i.Id)
-              };
-            })
-            .filter(x => x.duration > 0 && x.duration <= remainingGap && !x.conflicts)
-            .sort((a, b) => {
-              if (a.tooSoon !== b.tooSoon) return a.tooSoon ? 1 : -1;
-              const aFit = durationFitScore(a.duration, remainingGap);
-              const bFit = durationFitScore(b.duration, remainingGap);
-              if (Math.abs(aFit - bFit) > 0.2) return bFit - aFit;
-              return b.duration - a.duration;
-            });
-        }
-        // Final resort: allow overlap conflicts. Duplicate content is preferable to dead air.
-        if (candidates.length === 0) {
-          candidates = allItems
-            .map(i => {
-              const dur = this.provider.getItemDurationMs(i);
-              const prevEnd = lastScheduledEndMs.get(i.Id);
-              return {
-                item: i,
-                duration: dur,
-                conflicts: this.wouldConflict(tracker, i.Id, startMs, startMs + dur),
-                usedInBlock: usedInBlock.has(i.Id),
-                tooSoon: prevEnd !== undefined && startMs < prevEnd + MIN_REPEAT_GAP_MS,
-                inCooldown: scheduledInCooldown.has(i.Id)
-              };
-            })
-            .filter(x => x.duration > 0 && x.duration <= remainingGap)
-            .sort((a, b) => {
-              if (a.conflicts !== b.conflicts) return a.conflicts ? 1 : -1;
-              if (a.tooSoon !== b.tooSoon) return a.tooSoon ? 1 : -1;
-              if (a.usedInBlock !== b.usedInBlock) return a.usedInBlock ? 1 : -1;
-              const aFit = durationFitScore(a.duration, remainingGap);
-              const bFit = durationFitScore(b.duration, remainingGap);
-              if (Math.abs(aFit - bFit) > 0.2) return bFit - aFit;
-              return b.duration - a.duration;
-            });
-        }
-
-        if (candidates.length > 0) {
-          const topN = Math.min(MOVIE_POOL_SIZE, candidates.length);
-          const { item, duration } = candidates[Math.floor(rng() * topN)];
-          const endMs = startMs + duration;
-          const endTime = new Date(endMs);
-          programs.push(this.createProgram(item, currentTime, endTime));
-          this.addToTracker(tracker, item.Id, startMs, endMs, item.SeriesId, channel.id);
-          usedInBlock.add(item.Id);
-          lastScheduledEndMs.set(item.Id, endMs);
-          lastScheduledBucket = getRatingBucket(item.OfficialRating);
-          currentTime = endTime;
-          // Snap to next 15-min boundary and fill gap with interstitial
-          if (snap15) {
-            const snapped = snapForwardTo15Min(currentTime);
-            if (snapped.getTime() > currentTime.getTime() && snapped.getTime() <= blockEndMs) {
-              programs.push(this.createInterstitial(currentTime, snapped, null));
-              currentTime = snapped;
-            }
-          }
-        } else {
-          // No content fits: use ONE interstitial to fill the entire remaining gap
-          // (avoids many small "Coming Up Next" blocks)
-          programs.push(this.createInterstitial(currentTime, blockEnd, null));
-          currentTime = blockEnd;
-          lastScheduledBucket = null;
-          break;
-        }
-      }
+  /** A channel's playable titles, with what its history says about when each last aired. */
+  private getTitles(channel: ChannelParsed, nowMs: number, rng: () => number): Title[] {
+    const groups = new Map<string, MediaItem[]>();
+    for (const item of this.getChannelItems(channel)) {
+      if (this.provider.getItemDurationMs(item) <= 0) continue;
+      const key = titleKey(item);
+      const existing = groups.get(key);
+      if (existing) existing.push(item);
+      else groups.set(key, [item]);
     }
 
-    // Merge adjacent interstitials to reduce clutter
-    const mergedPrograms = this.mergeAdjacentInterstitials(programs);
+    const lastAired = new Map<string, { itemId: string; endMs: number }>();
+    const since = new Date(nowMs - HISTORY_DAYS * 24 * HOUR_MS).toISOString();
+    const nowIso = new Date(nowMs).toISOString();
+    for (const program of queries.getAiredPrograms(this.db, channel.id, since, nowIso)) {
+      const item = this.provider.getItem(program.media_item_id);
+      if (item) lastAired.set(titleKey(item), { itemId: item.Id, endMs: new Date(program.end_time).getTime() });
+    }
 
-    return queries.upsertScheduleBlock(
-      this.db, channel.id,
-      blockStart.toISOString(), blockEnd.toISOString(),
-      mergedPrograms, seed
+    return [...groups].map(([key, items]) => {
+      const isSeries = items[0].Type === 'Episode';
+      if (isSeries) {
+        items.sort((a, b) =>
+          (a.ParentIndexNumber || 0) - (b.ParentIndexNumber || 0) || (a.IndexNumber || 0) - (b.IndexNumber || 0)
+        );
+      }
+      // A series new to this channel starts anywhere; otherwise it continues
+      const randomIndex = Math.floor(rng() * items.length);
+      const last = lastAired.get(key);
+      const lastIndex = last ? items.findIndex(i => i.Id === last.itemId) : -1;
+      return {
+        key,
+        isSeries,
+        items,
+        bucket: items.every(i => getRatingBucket(i.OfficialRating) === 'kids') ? 'kids' : 'adult',
+        lastAiredMs: last?.endMs ?? -Infinity,
+        nextIndex: lastIndex === -1 ? randomIndex : (lastIndex + 1) % items.length,
+      };
+    });
+  }
+
+  /** Choose kids or adult for a block, in proportion to their titles, skipping a side too small to fill it. */
+  private pickBucket(titles: Title[], remainingMs: number, rng: () => number): Title['bucket'] {
+    const kids = titles.filter(t => t.bucket === 'kids');
+    const adult = titles.filter(t => t.bucket === 'adult');
+    const duration = (side: Title[]) => side.reduce(
+      (sum, t) => sum + t.items.reduce((s, i) => s + this.provider.getItemDurationMs(i), 0), 0
     );
+    const kidsMs = duration(kids);
+    const adultMs = duration(adult);
+    if (Math.min(kidsMs, adultMs) < remainingMs) return kidsMs > adultMs ? 'kids' : 'adult';
+    return rng() < kids.length / titles.length ? 'kids' : 'adult';
+  }
+
+  /** Index of the next item of a title that fits before the block ends, or -1. */
+  private nextPlayable(
+    title: Title, nowMs: number, blockEndMs: number, tracker: GlobalScheduleTracker, allowOverlap: boolean,
+  ): number {
+    for (let offset = 0; offset < title.items.length; offset++) {
+      const index = (title.nextIndex + offset) % title.items.length;
+      const item = title.items[index];
+      const endMs = nowMs + this.provider.getItemDurationMs(item);
+      if (endMs <= blockEndMs && (allowOverlap || !this.wouldConflict(tracker, item.Id, nowMs, endMs))) return index;
+    }
+    return -1;
+  }
+
+  /**
+   * Pick what airs next: a weighted choice among the titles this channel has gone longest without.
+   * Rules are dropped one at a time, least important first, because any program beats dead air.
+   */
+  private pickTitle(titles: Title[], slot: {
+    nowMs: number; blockEndMs: number; wantSeries: boolean; bucket: Title['bucket'];
+    recentGenres: string[][]; tracker: GlobalScheduleTracker; channelId: number; rng: () => number;
+    relevanceOf: (item: MediaItem) => number;
+  }): { title: Title; allowOverlap: boolean } | null {
+    const { nowMs, blockEndMs, tracker, rng } = slot;
+    const sameSide = (t: Title) => t.bucket === slot.bucket;
+    const rested = (t: Title) => nowMs - t.lastAiredMs >= REPEAT_GAP_MS;
+    // Repeat a movie only once everything else has aired, not because it happens to fit the time left
+    const nothingRested = !titles.some(t => sameSide(t) && rested(t));
+    const due = (t: Title) => rested(t) || nothingRested;
+    const shortestDueMs = Math.min(...titles.filter(t => sameSide(t) && due(t))
+      .flatMap(t => t.items.map(i => this.provider.getItemDurationMs(i))));
+    const rungs: { accepts: (t: Title) => boolean; allowOverlap?: boolean }[] = [
+      { accepts: t => sameSide(t) && rested(t) && t.isSeries === slot.wantSeries },
+      // A series can return sooner with new episodes, rather than airing movies back to back
+      { accepts: t => sameSide(t) && slot.wantSeries && t.isSeries },
+      { accepts: t => sameSide(t) && rested(t) },
+      { accepts: t => sameSide(t) && due(t) },
+      { accepts: due },
+      { accepts: due, allowOverlap: true },
+    ];
+
+    for (const { accepts, allowOverlap = false } of rungs) {
+      const candidates = titles.filter(accepts)
+        .map(title => ({ title, index: this.nextPlayable(title, nowMs, blockEndMs, tracker, allowOverlap) }))
+        .filter(c => c.index !== -1)
+        .sort((a, b) => a.title.lastAiredMs - b.title.lastAiredMs);
+      if (candidates.length === 0) continue;
+
+      // Keep the stalest third, including everything tied with its last entry. With three or more
+      // titles keep at least two, or small channels would repeat in a fixed order.
+      const keep = Math.max(candidates.length >= 3 ? 2 : 1, Math.ceil(candidates.length / 3));
+      const cutoff = candidates[keep - 1].title.lastAiredMs;
+      const stalest = candidates.filter(c => c.title.lastAiredMs <= cutoff);
+
+      const weights = stalest.map(({ title, index }) => {
+        const item = title.items[index];
+        const endMs = nowMs + this.provider.getItemDurationMs(item);
+        let weight = 0.8 + 0.4 * genreFreshnessScore(item.Genres, slot.recentGenres);
+        weight *= slot.relevanceOf(item);
+        weight *= this.seriesDiversityScore(tracker, item.SeriesId, slot.channelId, nowMs, endMs);
+        // Avoid leaving a tail at the end of the block that nothing on this channel can fill
+        const tailMs = blockEndMs - endMs;
+        if (tailMs >= MIN_PROGRAM_SLOT_MS && tailMs < shortestDueMs) weight *= 0.1;
+        return weight;
+      });
+      return { title: weightedRandomPick(stalest, weights, rng).title, allowOverlap };
+    }
+    return null;
   }
 
   /**
@@ -987,7 +570,7 @@ export class ScheduleEngine {
       }
     }
 
-    const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    const cutoff = new Date(now.getTime() - HISTORY_DAYS * 24 * HOUR_MS);
     queries.cleanOldScheduleBlocks(this.db, cutoff.toISOString());
   }
 
@@ -1028,8 +611,8 @@ export class ScheduleEngine {
       await new Promise(resolve => setImmediate(resolve));
     }
 
-    // Clean blocks older than 24 hours
-    const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+    // Older blocks are the picker's memory; drop them once it no longer looks that far back
+    const cutoff = new Date(now.getTime() - HISTORY_DAYS * 24 * HOUR_MS);
     queries.cleanOldScheduleBlocks(this.db, cutoff.toISOString());
 
     if (blocksCreated > 0) {
@@ -1088,39 +671,19 @@ export class ScheduleEngine {
     const channelUnwatchedOnly = channel.filter?.unwatchedOnly ?? false;
     const enforceUnwatched = globalUnwatchedOnly || channelUnwatchedOnly;
 
+    // A rating filter can't vouch for unrated content
+    const ratingFilter = queries.getSetting(this.db, 'rating_filter') as { ratings: string[] } | null | undefined;
+    const requireRating = (ratingFilter?.ratings.length ?? 0) > 0;
+
     const items: MediaItem[] = [];
     for (const id of channel.item_ids) {
       const item = this.provider.getItem(id);
       if (!item) continue;
       if (enforceUnwatched && item.UserData?.Played) continue;
+      if (requireRating && isUnratedOrNotRated(item.OfficialRating)) continue;
       items.push(item);
     }
     return items;
-  }
-
-  private groupBySeries(items: MediaItem[]): Map<string, MediaItem[]> {
-    const seriesMap = new Map<string, MediaItem[]>();
-    for (const item of items) {
-      if (item.Type === 'Episode' && item.SeriesId) {
-        const existing = seriesMap.get(item.SeriesId) || [];
-        existing.push(item);
-        seriesMap.set(item.SeriesId, existing);
-      }
-    }
-    // Sort episodes within each series by season and episode number
-    for (const [, episodes] of seriesMap) {
-      episodes.sort((a, b) => {
-        const seasonDiff = (a.ParentIndexNumber || 0) - (b.ParentIndexNumber || 0);
-        if (seasonDiff !== 0) return seasonDiff;
-        return (a.IndexNumber || 0) - (b.IndexNumber || 0);
-      });
-    }
-    return seriesMap;
-  }
-
-  private pickRandom<T>(preferred: T[], fallback: T[], rng: () => number): T {
-    const pool = preferred.length > 0 ? preferred : fallback;
-    return pool[Math.floor(rng() * pool.length)];
   }
 
   private createProgram(item: MediaItem, start: Date, end: Date): ScheduleProgram {
@@ -1450,28 +1013,5 @@ export class ScheduleEngine {
       trailer_duration_ms: durationMs,
       source_channel_id: sourceChannelId,
     };
-  }
-
-  /**
-   * Create interstitials for a gap, breaking into chunks of MAX_GAP_MS or less
-   */
-  private createInterstitialsForGap(
-    start: Date,
-    end: Date,
-    nextItem: MediaItem | null
-  ): ScheduleProgram[] {
-    const interstitials: ScheduleProgram[] = [];
-    let currentStart = new Date(start);
-    const endMs = end.getTime();
-
-    while (currentStart.getTime() < endMs) {
-      const remainingMs = endMs - currentStart.getTime();
-      const chunkMs = Math.min(remainingMs, MAX_GAP_MS);
-      const chunkEnd = new Date(currentStart.getTime() + chunkMs);
-      interstitials.push(this.createInterstitial(currentStart, chunkEnd, nextItem));
-      currentStart = chunkEnd;
-    }
-
-    return interstitials;
   }
 }

@@ -406,7 +406,6 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
     filter: {
       includeMovies: true,
       genres: ['Action'],
-      marathonMode: true,
     },
   },
   {
@@ -419,7 +418,6 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
       includeMovies: true,
       includeEpisodes: true,
       genres: ['Science Fiction', 'Sci-Fi'],
-      marathonMode: true,
     },
   },
 
