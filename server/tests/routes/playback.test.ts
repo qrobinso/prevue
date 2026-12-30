@@ -141,6 +141,26 @@ describe('GET /api/playback/:channelId — Jellyfin server-side start offset', (
     expect(warmUrl.searchParams.get('SubtitleMethod')).toBe('Hls');
   });
 
+  it('lets a client choose subtitles for one tune, whatever the saved setting', async () => {
+    const track = (Index: number, Language: string | undefined, IsForced = false) =>
+      ({ Type: 'Subtitle', Index, Codec: 'subrip', Language, IsForced });
+    const app = createApp('jellyfin', {
+      itemId: 'e'.repeat(32),
+      mediaStreams: [track(2, 'fre'), track(3, 'eng', true), track(4, 'eng')],
+      settings: { preferred_subtitle_index: 0 },
+    });
+    const pick = async (query: string) =>
+      (await request(app).get(`/api/playback/1${query}`)).body.subtitle_index;
+
+    expect(await pick('')).toBe(0);
+    expect(await pick('?subtitles=off')).toBeNull();
+    expect(await pick('?subtitles=1')).toBe(1);
+    expect(await pick('?subtitles=9')).toBeNull();
+    expect(await pick('?subtitles=on&subtitleLanguage=en-US')).toBe(2);   // not the forced track
+    expect(await pick('?subtitles=on&subtitleLanguage=fr')).toBe(0);
+    expect(await pick('?subtitles=on&subtitleLanguage=de')).toBeNull();   // never a language nobody asked for
+  });
+
   it('keeps burn-in (Encode) for image-based subtitle codecs', async () => {
     const app = createApp('jellyfin', {
       itemId: 'c'.repeat(32),

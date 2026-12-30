@@ -670,6 +670,8 @@ Get streaming info for the current program on a channel. This is the primary end
 | `bitrate` | number | Target video bitrate (bps) |
 | `maxWidth` | number | Max video width (px) |
 | `audioStreamIndex` | number | Specific audio track index |
+| `subtitles` | string | `off`, `on` (picks a track in `subtitleLanguage`), or a position in `subtitle_tracks`. Omit to use the `preferred_subtitle_index` setting |
+| `subtitleLanguage` | string | Language for `subtitles=on` (default: English) |
 | `hevc` | `"1"` | Enable HEVC codec support |
 | `native` | `"1"` | Native Apple player (tvOS app): allow AC3/E-AC3 5.1 audio copy, and full-bitrate direct streams on Plex |
 

@@ -21,6 +21,27 @@ export function subtitleMethodFor(codec: string | null): 'Hls' | 'Encode' {
   return codec && IMAGE_SUBTITLE_CODECS.has(codec.toLowerCase()) ? 'Encode' : 'Hls';
 }
 
+/** 'eng', 'en-US' → 'en'; null when the track or client didn't say. */
+function baseLanguage(tag: string | null | undefined): string | null {
+  try {
+    const lang = tag ? new Intl.Locale(tag).language : null;
+    return lang && lang !== 'und' ? lang : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Position of the subtitle track to show when the client just wants subtitles on: its own language,
+ * else an unlabelled track, else that language's forced track. Never a language nobody asked for.
+ */
+export function pickSubtitleTrack(tracks: { language: string; forced: boolean }[], language: string | undefined): number | null {
+  const want = baseLanguage(language) ?? 'en';
+  const find = (lang: string | null, forced: boolean) =>
+    tracks.findIndex((t) => baseLanguage(t.language) === lang && t.forced === forced);
+  return [find(want, false), find(null, false), find(want, true)].find((i) => i >= 0) ?? null;
+}
+
 // Track each device's last pre-warmed session so we can stop it when that device starts
 // another one before claiming it. Prevents orphaned FFmpeg transcodes during rapid switching.
 const lastPrewarmedByClient = new Map<string, { playSessionId: string; itemId: string }>();
@@ -261,8 +282,14 @@ playbackRoutes.get('/:channelId', async (req: Request, res: Response) => {
       }
     }
 
-    // Preferred subtitle index from DB (default on/off and track)
-    const preferredSub = queries.getSetting(db, 'preferred_subtitle_index');
+    // The client's own choice for this tune (`off`, `on`, or a position in subtitle_tracks),
+    // else the preferred subtitle index from DB (default on/off and track)
+    const subtitles = req.query.subtitles;
+    const preferredSub =
+      subtitles === 'off' ? null
+        : subtitles === 'on' ? pickSubtitleTrack(subtitle_tracks, req.query.subtitleLanguage as string | undefined)
+          : typeof subtitles === 'string' && /^\d+$/.test(subtitles) ? Number(subtitles)
+            : queries.getSetting(db, 'preferred_subtitle_index');
     const preferredSubIndex =
       typeof preferredSub === 'number' && Number.isInteger(preferredSub) ? preferredSub : null;
     const subtitle_index =

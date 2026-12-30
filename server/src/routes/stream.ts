@@ -408,6 +408,13 @@ export function rewriteM3u8Urls(body: string, baseDir: string, playSessionId: st
   );
 }
 
+/**
+ * Extracted subtitles arrive well within this. Keep it short: a 2s wait for so small a file makes
+ * AVPlayer think the network is slow, and it then never starts even with the video buffered.
+ */
+const APPLE_SUBTITLE_WAIT_MS = 500;
+const EMPTY_VTT = 'WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n\n';
+
 // Allowed proxy path patterns — Jellyfin and Plex video/subtitle paths
 const ALLOWED_PROXY_PATTERNS = [
   /^\/Videos\//,                    // Jellyfin HLS segments & playlists
@@ -567,6 +574,25 @@ streamRoutes.get('/stream/proxy/*', async (req: Request, res: Response) => {
       }
 
       res.send(playlist);
+      return;
+    }
+
+    // Jellyfin extracts embedded subtitles from the whole file on first use, which can take
+    // minutes. AVPlayer won't start video until its subtitle segment arrives (CoreMedia -12889),
+    // so give it an empty one and leave the extraction running for the segments that follow.
+    if (upstreamPath.endsWith('.vtt') && req.get('user-agent')?.includes('AppleCoreMedia')) {
+      const fetched = fetchUpstreamShared(up.key, up.url, authHeaders, {
+        kind: 'text', timeoutMs: 300_000, retries: 0, lingerMs: PREWARM_TEXT_TTL_MS, sessionId,
+      }).catch(() => null);
+      let timer: NodeJS.Timeout | undefined;
+      const result = await Promise.race([
+        fetched,
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), APPLE_SUBTITLE_WAIT_MS); }),
+      ]);
+      clearTimeout(timer);
+      touchActivity(upstreamPath, sessionId);
+      if (!result?.ok) res.setHeader('Cache-Control', 'no-store');
+      res.type('text/vtt').send(result?.ok ? result.text : EMPTY_VTT);
       return;
     }
 

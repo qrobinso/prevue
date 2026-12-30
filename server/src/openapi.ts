@@ -509,6 +509,8 @@ export const openApiSpec = {
           { name: 'bitrate', in: 'query', schema: { type: 'integer' }, description: 'Target video bitrate (bps)' },
           { name: 'maxWidth', in: 'query', schema: { type: 'integer' }, description: 'Max video width (px)' },
           { name: 'audioStreamIndex', in: 'query', schema: { type: 'integer' }, description: 'Audio track index' },
+          { name: 'subtitles', in: 'query', schema: { type: 'string' }, description: '`off`, `on` (picks a track in `subtitleLanguage`), or a position in `subtitle_tracks`. Omit to use the `preferred_subtitle_index` setting.' },
+          { name: 'subtitleLanguage', in: 'query', schema: { type: 'string' }, description: 'Language for `subtitles=on` (default: English)' },
           { name: 'hevc', in: 'query', schema: { type: 'string', enum: ['1'] }, description: 'Enable HEVC codec' },
         ],
         responses: { 200: { description: 'Playback info', content: { 'application/json': { schema: { $ref: '#/components/schemas/PlaybackInfo' } } } } },

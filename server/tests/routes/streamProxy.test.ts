@@ -107,6 +107,41 @@ describe('GET /api/stream/proxy/*', () => {
     expect(res.headers['content-length']).toBe('8');
     expect(String(fetchSpy.mock.calls[0][0])).not.toContain('StartTimeTicks');
   });
+
+  describe('subtitle segments', () => {
+    const url = `/api/stream/proxy/Videos/${ITEM_ID}/${ITEM_ID}/Subtitles/2/stream.vtt?StartPositionTicks=0`;
+    const reply = (ms: number) => async () => {
+      await new Promise((r) => setTimeout(r, ms));
+      return new Response('WEBVTT\n\nreal cue', { headers: { 'content-type': 'text/vtt' } });
+    };
+
+    it('gives Apple players an empty segment when extraction is slow, and lets it finish', async () => {
+      fetchSpy.mockImplementation(reply(900));
+      const app = createApp();
+      const slow = await request(app).get(url).set('User-Agent', 'AppleCoreMedia/1.0 (Apple TV)');
+      expect(slow.status).toBe(200);
+      expect(slow.headers['content-type']).toContain('text/vtt');
+      expect(slow.headers['cache-control']).toBe('no-store');
+      expect(slow.text).toMatch(/^WEBVTT\n/);
+      expect(slow.text).not.toContain('real cue');
+
+      const retry = await request(app).get(url).set('User-Agent', 'AppleCoreMedia/1.0 (Apple TV)');
+      expect(retry.text).toContain('real cue');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives Apple players the real segment when it is ready', async () => {
+      fetchSpy.mockImplementation(reply(0));
+      const res = await request(createApp()).get(url).set('User-Agent', 'AppleCoreMedia/1.0 (Apple TV)');
+      expect(res.text).toContain('real cue');
+    });
+
+    it('still makes browsers wait for the real segment', async () => {
+      fetchSpy.mockImplementation(reply(900));
+      const res = await request(createApp()).get(url).set('User-Agent', 'Mozilla/5.0');
+      expect(res.text).toContain('real cue');
+    });
+  });
 });
 
 describe('POST /api/stream/stop', () => {
