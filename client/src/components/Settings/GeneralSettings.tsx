@@ -457,6 +457,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
         </div>
       </div>
 
+      {!window.prevueHideTicker && (
       <div className={`settings-subsection ${!aiConfig?.hasKey ? 'settings-disabled' : ''}`}>
         <h4>PROGRAM FACTS</h4>
         <p className="settings-field-hint">
@@ -480,6 +481,7 @@ export default function GeneralSettings({ onServerAdded, panel }: GeneralSetting
           </span>
         </label>
       </div>
+      )}
 
       <div className={`settings-subsection ${!aiConfig?.hasKey ? 'settings-disabled' : ''}`}>
         <h4>WHAT DID I MISS</h4>

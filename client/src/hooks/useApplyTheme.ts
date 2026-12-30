@@ -7,9 +7,18 @@ export const DEFAULT_COLOR_THEME = 'classic';
 export const STYLE_STORAGE_KEY = 'prevue_ui_style';
 export type UiStyle = 'classic' | 'soft';
 
+declare global {
+  interface Window {
+    /** Set by the iOS app before the page loads: the style for profiles that haven't picked one. */
+    prevueDefaultStyle?: UiStyle;
+    /** Set by the iOS app, which has no scrolling ticker: hides it and its settings. */
+    prevueHideTicker?: boolean;
+  }
+}
+
 /** The profile's look: square "classic" or rounded "soft". Independent of the colour theme. */
 export function useUiStyle() {
-  return usePref<UiStyle>('ui_style', 'classic');
+  return usePref<UiStyle>('ui_style', window.prevueDefaultStyle === 'soft' ? 'soft' : 'classic');
 }
 
 /**

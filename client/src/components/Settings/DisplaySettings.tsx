@@ -762,6 +762,7 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
         )}
       </div>
 
+      {!window.prevueHideTicker && (
       <div className="settings-subsection">
         <h4>CHANNEL TICKER</h4>
         <p className="settings-field-hint">
@@ -796,6 +797,7 @@ export default function DisplaySettings({ panel }: DisplaySettingsProps = {}) {
           </div>
         )}
       </div>
+      )}
 
       </>)}
 

@@ -36,6 +36,32 @@ describe('broadcast overlays', () => {
     expect(screen.getByText('Saltwater Kings')).toBeInTheDocument();
   });
 
+  it('closes on Back before the view behind sees it, but not from under a dialog', () => {
+    const back = vi.fn();
+    const press = () => fireEvent.keyDown(document.body, { key: 'Escape' });
+    window.addEventListener('keydown', back);
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    try {
+      act(() => overlay.show('soon', 10, soon));
+      document.body.append(dialog);
+      press();
+      tick(600);
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(screen.getByText('Saltwater Kings')).toBeInTheDocument();
+      dialog.remove();
+      press();
+      tick(600);
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText('Saltwater Kings')).toBeNull();
+      press();
+      expect(back).toHaveBeenCalledTimes(2);
+    } finally {
+      dialog.remove();
+      window.removeEventListener('keydown', back);
+    }
+  });
+
   it('swaps now watching for up next in the same panel, then leaves on time', () => {
     act(() => overlay.show('promo', 5, { placement: 'left', label: 'Now watching', title: 'One', autoDismissMs: 10_000 }));
     tick(5000);

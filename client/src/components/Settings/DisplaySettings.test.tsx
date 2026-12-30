@@ -32,6 +32,20 @@ describe('DisplaySettings persistence', () => {
     expect(screen.getByRole('button', { name: 'Guide hours: 4' })).toHaveAttribute('aria-pressed', 'false');
   });
 
+  it('shows the ticker settings, except in the iOS app', async () => {
+    const { unmount } = render(<ProfileProvider><DisplaySettings panel="guide" /></ProfileProvider>);
+    expect(await screen.findByText('CHANNEL TICKER')).toBeInTheDocument();
+    unmount();
+    window.prevueHideTicker = true;
+    try {
+      render(<ProfileProvider><DisplaySettings panel="guide" /></ProfileProvider>);
+      await screen.findByRole('button', { name: 'Guide hours: 2' });
+      expect(screen.queryByText('CHANNEL TICKER')).toBeNull();
+    } finally {
+      delete window.prevueHideTicker;
+    }
+  });
+
   it('writes a changed preference to the profile', async () => {
     const user = userEvent.setup();
     render(<ProfileProvider><DisplaySettings panel="guide" /></ProfileProvider>);

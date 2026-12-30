@@ -874,7 +874,7 @@ export default function Guide({
         channels={channels}
         onSelectChannel={handlePromoChannelSelect}
       />
-      <Ticker enabled={tickerEnabled} scheduleByChannel={scheduleByChannel} onChannelSelect={handleTickerChannelSelect} />
+      <Ticker enabled={tickerEnabled && !window.prevueHideTicker} scheduleByChannel={scheduleByChannel} onChannelSelect={handleTickerChannelSelect} />
       {programInfoModal && (
         <ProgramInfoModal
           channel={programInfoModal.channel}

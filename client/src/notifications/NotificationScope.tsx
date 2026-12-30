@@ -1,4 +1,5 @@
-import { createContext, useCallback, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { NavigationCtx } from '../navigation/NavigationContext';
 import OverlayRenderer from './OverlayRenderer';
 import type { OverlayApi, OverlayData } from './types';
 
@@ -100,6 +101,20 @@ export function NotificationScope({ children }: { children: ReactNode }) {
     }
     reconcile();
   }, [reconcile]);
+
+  // Back closes the notification before it does anything else, unless a dialog is open over it.
+  const layerOpen = !!useContext(NavigationCtx)?.topLayer;
+  useEffect(() => {
+    if (!visible || layerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      handleDismiss();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [visible, layerOpen, handleDismiss]);
 
   const handleExited = useCallback(() => {
     exitingRef.current = false;

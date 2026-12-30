@@ -43,7 +43,7 @@ interface NavigationContextValue {
 
 // ── Context ────────────────────────────────────────
 
-const NavigationCtx = createContext<NavigationContextValue | null>(null);
+export const NavigationCtx = createContext<NavigationContextValue | null>(null);
 
 export function useNavigation(): NavigationContextValue {
   const ctx = useContext(NavigationCtx);
